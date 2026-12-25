@@ -4,6 +4,7 @@ import Link from "next/link";
 import { motion } from "framer-motion";
 import { CopyBtn } from "./ui";
 import { MotionToggle } from "./Providers";
+import { Signature } from "./Signature";
 
 const RadarCanvas = dynamic(() => import("./RadarCanvas"), { ssr: false });
 
@@ -159,6 +160,10 @@ export default function Landing() {
           <span className="font-black tracking-[.18em]">AEGIS<span style={{ color: "#00F0FF" }}>TRACE</span></span>
           <span className="micro">Prompt firewall · NHI radar · Hash-chained audit</span>
           <span className="flex-1" /><span className="micro">Made in India · IST · ₹ + GST</span>
+        </div>
+        <div className="max-w-[1440px] mx-auto mt-6 flex flex-wrap items-end gap-4" title="Built by Ashith Shetty">
+          <span className="micro">Built &amp; signed by</span>
+          <Signature width={260} />
         </div>
       </footer>
     </main>
