@@ -54,9 +54,9 @@ export default function Audit() {
 
   return (
     <div>
-      <PageHead coord="SYS.05 / AUDIT" title="Hash-chained ledger"
+      <PageHead showCoord coord="SYS.05 / AUDIT" title="Hash-chained ledger"
         sub="Every verdict, revocation and policy change links prev → curr. Break one link and verification screams." />
-      <Panel title="Chain integrity" coord="CHAIN.01"
+      <Panel showCoord title="Chain integrity" coord="CHAIN.01"
         right={<button className="btn" disabled={!canAudit} onClick={runVerify}>Verify chain →</button>}>
         {verifyErr && <ErrorBanner msg={verifyErr} />}
         {!verify ? <p className="text-sm" style={{ color: "#93A5BB" }}>
@@ -78,7 +78,7 @@ export default function Audit() {
         )}
       </Panel>
 
-      <Panel title="Ledger entries" coord="CHAIN.02" className="mt-4">
+      <Panel showCoord title="Ledger entries" coord="CHAIN.02" className="mt-4">
         {ledger.loading ? <Skeleton rows={6} /> : ledger.error ? <ErrorBanner msg={ledger.error} retry={ledger.reload} />
           : !rows.length ? <Empty msg="Ledger is empty. Actions in this console will chain here." /> : (
           <div className="overflow-x-auto"><table>
@@ -101,7 +101,7 @@ export default function Audit() {
       </Panel>
 
       <div className="grid lg:grid-cols-2 gap-4 mt-4" id="evidence">
-        <Panel title="Evidence export" coord="EVD.01">
+        <Panel showCoord title="Evidence export" coord="EVD.01">
           <Field label="Framework">
             <select value={framework} onChange={(e) => setFramework(e.target.value)}>
               {FRAMEWORKS.map((f) => <option key={f} value={f}>{f.toUpperCase()}</option>)}
@@ -112,7 +112,7 @@ export default function Audit() {
           {bundle && <pre className="mono text-[11px] p-3 border mt-4 max-h-56 overflow-auto whitespace-pre-wrap break-words"
             style={{ borderColor: "#161C26", color: "#93A5BB" }}>{bundle.slice(0, 4000)}{bundle.length > 4000 ? "\n…" : ""}</pre>}
         </Panel>
-        <Panel title="Verify a bundle" coord="EVD.02">
+        <Panel showCoord title="Verify a bundle" coord="EVD.02">
           <Field label="Paste bundle JSON (or upload)">
             <textarea rows={5} value={paste} onChange={(e) => setPaste(e.target.value)} className="mono text-xs"
               placeholder='{"framework":"soc2","entries":[…],"signature":"…"}' />

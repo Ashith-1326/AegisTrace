@@ -1,29 +1,29 @@
 "use client";
 import { useEffect, useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
-import { actionKind, KIND_COLOR, n, s } from "@/lib/format";
+import { actionKind, findingLabel, KIND_COLOR, n, s } from "@/lib/format";
 import type { Rec } from "@/lib/types";
 import { asArray } from "@/lib/types";
 
 export function Stamp({ value, label }: { value: unknown; label?: string }) {
   const c = KIND_COLOR[actionKind(value)];
   return (
-    <span className="mono inline-block px-2 py-0.5 text-[10px] uppercase tracking-[.16em] border whitespace-nowrap"
+    <span className="mono inline-block px-2 py-0.5 text-[11px] uppercase tracking-[.12em] border whitespace-nowrap"
       style={{ color: c, borderColor: c, background: `${c}14` }}>
       {label ?? s(value)}
     </span>
   );
 }
-export function Panel({ title, coord, children, right, className = "" }: {
-  title?: string; coord?: string; children: ReactNode; right?: ReactNode; className?: string;
+export function Panel({ title, coord, showCoord = false, children, right, className = "" }: {
+  title?: string; coord?: string; showCoord?: boolean; children: ReactNode; right?: ReactNode; className?: string;
 }) {
   return (
     <section className={`panel scanlines p-4 sm:p-5 ${className}`}>
       {(title || coord) && (
         <header className="flex items-center justify-between gap-3 mb-4">
           <div className="flex items-baseline gap-3 min-w-0">
-            {coord && <span className="micro" style={{ color: "#00F0FF" }}>{coord}</span>}
-            {title && <h2 className="text-sm font-bold uppercase tracking-[.14em] truncate">{title}</h2>}
+            {showCoord && coord && <span className="micro">{coord}</span>}
+            {title && <h2 className="text-base font-semibold truncate">{title}</h2>}
           </div>
           {right}
         </header>
@@ -32,12 +32,12 @@ export function Panel({ title, coord, children, right, className = "" }: {
     </section>
   );
 }
-export function PageHead({ coord, title, sub }: { coord: string; title: string; sub?: string }) {
+export function PageHead({ coord, showCoord = false, title, sub }: { coord?: string; showCoord?: boolean; title: string; sub?: string }) {
   return (
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="mb-6">
-      <div className="micro" style={{ color: "#00F0FF" }}>{coord}</div>
-      <h1 className="text-3xl sm:text-4xl font-black uppercase tracking-tight leading-none mt-1">{title}</h1>
-      {sub && <p className="text-sm mt-2 max-w-2xl" style={{ color: "#93A5BB" }}>{sub}</p>}
+      {showCoord && coord && <div className="micro">{coord}</div>}
+      <h1 className="text-3xl sm:text-4xl font-bold tracking-tight leading-tight mt-1">{title}</h1>
+      {sub && <p className="text-base mt-2 max-w-2xl" style={{ color: "#93A5BB" }}>{sub}</p>}
     </motion.div>
   );
 }
@@ -49,7 +49,7 @@ export function ErrorBanner({ msg, retry }: { msg: string; retry?: () => void })
   return (
     <div className="border p-4 flex flex-wrap items-center gap-3" role="alert"
       style={{ borderColor: "#FF2A5F", background: "rgba(255,42,95,.07)" }}>
-      <span className="micro" style={{ color: "#FF2A5F" }}>Signal lost</span>
+      <span className="font-semibold" style={{ color: "#FF2A5F" }}>Something went wrong</span>
       <span className="text-sm flex-1">{msg}</span>
       {retry && <button className="btn btn-ghost" onClick={retry}>Retry</button>}
     </div>
@@ -57,9 +57,9 @@ export function ErrorBanner({ msg, retry }: { msg: string; retry?: () => void })
 }
 export function Empty({ msg }: { msg: string }) {
   return <div className="border border-dashed p-6 text-center" style={{ borderColor: "#161C26" }}>
-    <div className="micro mb-1">No contacts on scope</div><p className="text-sm" style={{ color: "#93A5BB" }}>{msg}</p></div>;
+    <p className="text-sm" style={{ color: "#93A5BB" }}>{msg}</p></div>;
 }
-export function Meter({ label, used, limit, color = "#00F0FF" }: { label: string; used: unknown; limit: unknown; color?: string }) {
+export function Meter({ label, used, limit, color = "#93A5BB" }: { label: string; used: unknown; limit: unknown; color?: string }) {
   const u = n(used), l = n(limit);
   const pct = l > 0 ? Math.min(100, (u / l) * 100) : 0;
   const c = pct >= 90 ? "#FF2A5F" : pct >= 70 ? "#FFB020" : color;
@@ -77,7 +77,7 @@ export function Meter({ label, used, limit, color = "#00F0FF" }: { label: string
 }
 export function ScoreGauge({ score, label = "Risk score" }: { score: number; label?: string }) {
   const pct = Math.max(0, Math.min(100, score));
-  const c = pct >= 80 ? "#FF2A5F" : pct >= 50 ? "#FFB020" : pct >= 25 ? "#A78BFA" : "#00F0FF";
+  const c = pct >= 80 ? "#FF2A5F" : pct >= 25 ? "#FFB020" : "#93A5BB";
   return (
     <div role="img" aria-label={`${label}: ${pct.toFixed(0)} of 100`}>
       <div className="flex justify-between"><span className="micro">{label}</span>
@@ -107,9 +107,9 @@ export function Findings({ items }: { items: unknown }) {
       {list.map((f: Rec, i: number) => (
         <li key={i} className="py-2 flex flex-wrap items-center gap-2">
           <Stamp value={f.severity ?? f.type ?? f.category ?? "finding"} label={s(f.severity ?? f.type ?? "finding")} />
-          <span className="mono text-xs">{s(f.type ?? f.name ?? f.rule ?? f.id)}</span>
-          {!!f.nhi_name && <span className="mono text-xs" style={{ color: "#00F0FF" }}>{s(f.nhi_name)}</span>}
-          {!!f.category && <span className="mono text-xs" style={{ color: "#A78BFA" }}>
+          <span className="text-sm">{findingLabel(f.type ?? f.name ?? f.rule ?? f.id)}</span>
+          {!!f.nhi_name && <span className="mono text-xs" style={{ color: "#B9C6D6" }}>{s(f.nhi_name)}</span>}
+          {!!f.category && <span className="mono text-xs" style={{ color: "#93A5BB" }}>
             {s(f.category).replace(/_/g, " ")}{f.similarity !== undefined ? ` · sim ${n(f.similarity).toFixed(3)}` : ""}</span>}
           <span className="text-xs flex-1" style={{ color: "#93A5BB" }}>{s(f.message ?? f.description ?? f.detail ?? f.evidence, "")}</span>
           {f.score !== undefined && <span className="mono text-xs">{n(f.score).toFixed(0)}</span>}
@@ -119,7 +119,7 @@ export function Findings({ items }: { items: unknown }) {
   );
 }
 export function Field({ label, children }: { label: string; children: ReactNode }) {
-  return <label><span className="micro block mb-1">{label}</span>{children}</label>;
+  return <label><span className="block mb-1 text-sm font-medium" style={{ color: "#B9C6D6" }}>{label}</span>{children}</label>;
 }
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   useEffect(() => {
@@ -143,7 +143,7 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
 }
 export const inputCls = "mono text-sm";
 
-export function Sparkline({ values, label, color = "#00F0FF" }: {
+export function Sparkline({ values, label, color = "#93A5BB" }: {
   values: number[]; label: string; color?: string;
 }) {
   if (!values.length) return <Empty msg="No snapshots recorded yet." />;

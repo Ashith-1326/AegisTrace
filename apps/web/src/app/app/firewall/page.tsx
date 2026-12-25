@@ -3,7 +3,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import { api, del, errMsg, post, put } from "@/lib/api";
-import { canMutate, dt, n, pick, roleAtLeast, s } from "@/lib/format";
+import { canMutate, dt, n, roleAtLeast, s, verdictHeadline } from "@/lib/format";
 import { asArray, asRec, type Rec } from "@/lib/types";
 import { useLoad } from "@/lib/useLoad";
 import { CopyBtn, Empty, ErrorBanner, Field, Findings, PageHead, Panel, ScoreGauge, Skeleton, Stamp } from "@/components/ui";
@@ -95,7 +95,7 @@ export default function Firewall() {
         quarantine_jailbreak: Boolean(pol.quarantine_jailbreak),
       };
       const saved = asRec(await put("/guard/policy", body));
-      setPolDraft(saved); setPolMsg("Policy committed to the perimeter.");
+      setPolDraft(saved); setPolMsg("Rules saved.");
     } catch (e) { setPolErr(errMsg(e)); } finally { setPolBusy(false); }
   }
   async function createKey() {
@@ -131,113 +131,131 @@ export default function Firewall() {
 
   return (
     <div>
-      <PageHead coord="SYS.02 / FIREWALL" title="Prompt firewall"
-        sub="Simulate input prompts and model outputs against the live guard stack — unicode, secrets, PII, jailbreak heuristic, semantic TF-IDF, policy — then tune thresholds and issue rate-limited API keys." />
-      {!mutate && role && <p className="micro mb-4" style={{ color: "#FFB020" }}>Read-only role ({role}) — mutation controls disabled. Backend enforces this too.</p>}
+      <PageHead title="Check a prompt"
+        sub="Paste a prompt (or a model reply) and see whether it would be allowed, redacted, or blocked — and why, in plain English." />
+      {!mutate && role && <p className="text-sm mb-4" style={{ color: "#FFB020" }}>Your role ({role}) is read-only, so the controls below are disabled.</p>}
 
       <div className="grid lg:grid-cols-2 gap-4" id="simulate">
-        <Panel title="Simulation sandbox" coord="SIM.01">
+        <Panel title="Try it">
           <div className="flex flex-wrap items-center gap-2 mb-3" role="group" aria-label="Inspection direction">
             {(["input", "output"] as Direction[]).map((d) => (
               <button key={d} aria-pressed={direction === d} onClick={() => switchDirection(d)}
-                className="mono text-[11px] uppercase tracking-[.14em] px-3 py-2 border cursor-pointer"
+                className="text-sm font-medium px-4 min-h-[44px] border cursor-pointer"
                 style={direction === d
-                  ? { borderColor: "#00F0FF", color: "#07090D", background: "#00F0FF" }
-                  : { borderColor: "#2A3446", color: "#93A5BB", background: "transparent" }}>
-                {d === "input" ? "→ Input · prompt" : "← Output · LLM reply"}
+                  ? { borderColor: "#E6EDF3", color: "#07090D", background: "#E6EDF3" }
+                  : { borderColor: "#2A3446", color: "#B9C6D6", background: "transparent" }}>
+                {d === "input" ? "Prompt going in" : "Model reply coming out"}
               </button>
             ))}
             <span className="text-xs" style={{ color: "#93A5BB" }}>
               {direction === "input"
-                ? "Scans a user prompt for jailbreaks, secrets and PII."
-                : "Scans a model response for secret, PII and system-prompt leaks."}
+                ? "Checks for jailbreaks, leaked secrets and personal data."
+                : "Checks for leaked secrets, personal data and system-prompt leaks."}
             </span>
           </div>
           <div className="flex flex-wrap gap-2 mb-3">
             {samples.map(([label, text]) => (
-              <button key={label} className="btn btn-ghost !px-3 !py-1.5" onClick={() => setInput(text)}>{label}</button>
+              <button key={label} className="chip" onClick={() => setInput(text)}>{label}</button>
             ))}
           </div>
-          <Field label={direction === "input" ? "Prompt payload" : "Model output payload"}>
-            <textarea rows={6} value={input} onChange={(e) => setInput(e.target.value)} className="mono text-sm" />
+          <Field label={direction === "input" ? "Prompt to check" : "Model reply to check"}>
+            <textarea rows={7} value={input} onChange={(e) => setInput(e.target.value)}
+              className="text-base" placeholder="Paste text here…" />
           </Field>
-          <button className="btn w-full mt-3" disabled={busy || !input.trim() || !mutate} onClick={simulate}>
-            {busy ? "Inspecting…" : `Fire ${direction} payload →`}
+          <button className="btn w-full mt-3 !min-h-[52px] !text-base" disabled={busy || !input.trim() || !mutate} onClick={simulate}>
+            {busy ? "Checking…" : "Inspect"}
           </button>
-          {!mutate && role && <p className="micro mt-2" style={{ color: "#FFB020" }}>Simulation needs security_engineer or above.</p>}
+          {!mutate && role && <p className="text-sm mt-2" style={{ color: "#FFB020" }}>Checking needs the security engineer role or above.</p>}
           <p className="text-xs mt-3" style={{ color: "#93A5BB" }}>
-            Simulations are recorded but never count toward quota and never fire the{" "}
-            <Link href="/app/settings#alert-webhook" className="underline" style={{ color: "#00F0FF" }}>alert webhook</Link>{" "}
-            — that triggers on real BLOCK / QUARANTINE traffic only.
+            Test checks are recorded, but they never count toward your quota and never trigger{" "}
+            <Link href="/app/settings#alert-webhook" className="underline underline-offset-4">alerts</Link>{" "}
+            — alerts are for real blocked traffic only.
           </p>
           {simErr && <div className="mt-3"><ErrorBanner msg={simErr} /></div>}
         </Panel>
 
-        <Panel title="Verdict trace" coord="SIM.02">
-          {!result ? <Empty msg="No shot fired yet. Pick a sample payload and fire it at the guard stack." /> : (
+        <Panel title="Result">
+          {!result ? <Empty msg="Nothing checked yet. Pick a sample above, or paste your own text and press Inspect." /> : (
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-4">
-              <div className="flex items-center gap-4 flex-wrap">
-                <Stamp value={result.action} />
-                <Stamp value={result.direction} label={s(result.direction).toUpperCase()} />
-                <span className="mono text-xs" style={{ color: "#93A5BB" }}>
-                  LAT.{n(result.latency_ms).toFixed(2)}ms · pipeline, in-process
-                </span>
+              <div>
+                <p className="text-2xl sm:text-3xl font-bold leading-tight"
+                  style={{ color: s(result.action) === "BLOCK" ? "#FF2A5F"
+                    : /REDACT|QUARANTINE/.test(s(result.action)) ? "#FFB020" : "#E6EDF3" }}>
+                  {verdictHeadline(result.action, result.findings)}
+                </p>
+                <p className="text-sm mt-2" style={{ color: "#93A5BB" }}>
+                  {s(result.action) === "ALLOW" && "Safe to send on to the model."}
+                  {s(result.action) === "REDACT" && "Use the masked version below instead of the original."}
+                  {s(result.action) === "QUARANTINE" && "A human should review this before it goes anywhere."}
+                  {s(result.action) === "BLOCK" && "Do not send this on. It was stopped before reaching the model."}
+                </p>
               </div>
-              <ScoreGauge score={n(result.score)} />
-              {semantic && (
-                <div className="border p-3" style={{ borderColor: "#A78BFA", background: "rgba(167,139,250,.06)" }}>
-                  <div className="micro" style={{ color: "#A78BFA" }}>Semantic layer · local TF-IDF, not transformer ML</div>
-                  <div className="mono text-sm mt-1">
-                    similarity {n(semantic.similarity).toFixed(3)} · category {s(semantic.category, "no match").replace(/_/g, " ")} · score {n(semantic.score).toFixed(0)}/100
-                  </div>
-                  <p className="text-xs mt-1" style={{ color: "#93A5BB" }}>
-                    Margin-adjusted cosine against the curated attack corpus; flag threshold 0.085
-                    (tuned on the labeled eval in docs/BENCHMARKS.md).
-                  </p>
-                </div>
-              )}
-              {!!trace.length && <div>
-                <div className="micro mb-2">Layer breakdown</div>
-                <ul className="space-y-2">{trace.map((t, i) => {
-                  const lat = n(t.latency_ms);
-                  const layer = s(t.layer, "");
-                  return <li key={i}>
-                    <div className="flex justify-between gap-2 text-xs flex-wrap">
-                      <span className="mono" style={layer === "semantic" ? { color: "#A78BFA" } : undefined}>
-                        {LAYER_LABEL[layer] ?? layer}
-                      </span>
-                      <span className="flex gap-2 items-center"><Stamp value={t.verdict} />
-                        <span className="mono">{lat.toFixed(2)}ms</span></span>
-                    </div>
-                    <div className="h-[5px] mt-1" style={{ background: "#161C26" }} aria-hidden="true">
-                      <motion.div className="h-full" style={{ background: layer === "semantic" ? "#A78BFA" : "#00F0FF" }}
-                        initial={{ width: 0 }} animate={{ width: `${Math.max(2, (lat / maxLat) * 100)}%` }}
-                        transition={{ delay: i * 0.05 }} />
-                    </div>
-                    {!!t.detail && <p className="text-xs mt-1" style={{ color: "#93A5BB" }}>{s(t.detail)}</p>}
-                  </li>;
-                })}</ul>
-              </div>}
-              <div><div className="micro mb-2">Findings</div><Findings items={result.findings} /></div>
-              {!!result.redacted_input && (
+              {!!result.redacted_input && s(result.action) !== "ALLOW" && (
                 <div>
-                  <div className="micro mb-2" style={{ color: "#FFB020" }}>Stored form — redacted only, raw never persisted</div>
-                  <pre className="mono text-xs p-3 border whitespace-pre-wrap break-words"
-                    style={{ borderColor: "#39FF14", background: "rgba(57,255,20,.04)" }}>
+                  <div className="text-sm font-medium mb-2" style={{ color: "#B9C6D6" }}>
+                    What we keep (masked — the raw text is never stored)</div>
+                  <pre className="mono text-sm p-3 border whitespace-pre-wrap break-words"
+                    style={{ borderColor: "#2A3446", background: "rgba(185,198,214,.04)" }}>
                     {s(result.redacted_input)}</pre>
                 </div>
               )}
+              <details className="calm border-t pt-1" style={{ borderColor: "#161C26" }}>
+                <summary>Why? (technical detail)</summary>
+                <div className="space-y-4 pb-2">
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <Stamp value={result.action} />
+                    <Stamp value={result.direction} label={s(result.direction).toUpperCase()} />
+                    <span className="mono text-xs" style={{ color: "#93A5BB" }}>
+                      checked in {n(result.latency_ms).toFixed(2)}ms
+                    </span>
+                  </div>
+                  <ScoreGauge score={n(result.score)} />
+                  {semantic && (
+                    <div className="border p-3" style={{ borderColor: "#2A3446" }}>
+                      <div className="text-sm font-medium">Reworded-jailbreak check (local TF-IDF, not transformer ML)</div>
+                      <div className="mono text-sm mt-1">
+                        similarity {n(semantic.similarity).toFixed(3)} · category {s(semantic.category, "no match").replace(/_/g, " ")} · score {n(semantic.score).toFixed(0)}/100
+                      </div>
+                      <p className="text-xs mt-1" style={{ color: "#93A5BB" }}>
+                        Margin-adjusted cosine against the curated attack corpus; flag threshold 0.085
+                        (tuned on the labeled eval in docs/BENCHMARKS.md).
+                      </p>
+                    </div>
+                  )}
+                  {!!trace.length && <div>
+                    <div className="text-sm font-medium mb-2">Layer by layer</div>
+                    <ul className="space-y-2">{trace.map((t, i) => {
+                      const lat = n(t.latency_ms);
+                      const layer = s(t.layer, "");
+                      return <li key={i}>
+                        <div className="flex justify-between gap-2 text-xs flex-wrap">
+                          <span className="mono">{LAYER_LABEL[layer] ?? layer}</span>
+                          <span className="flex gap-2 items-center"><Stamp value={t.verdict} />
+                            <span className="mono">{lat.toFixed(2)}ms</span></span>
+                        </div>
+                        <div className="h-[5px] mt-1" style={{ background: "#161C26" }} aria-hidden="true">
+                          <motion.div className="h-full" style={{ background: "#93A5BB" }}
+                            initial={{ width: 0 }} animate={{ width: `${Math.max(2, (lat / maxLat) * 100)}%` }}
+                            transition={{ delay: i * 0.05 }} />
+                        </div>
+                        {!!t.detail && <p className="text-xs mt-1" style={{ color: "#93A5BB" }}>{s(t.detail)}</p>}
+                      </li>;
+                    })}</ul>
+                  </div>}
+                  <div><div className="text-sm font-medium mb-2">Findings</div><Findings items={result.findings} /></div>
+                </div>
+              </details>
             </motion.div>
           )}
         </Panel>
       </div>
 
-      <Panel title="Inspections ledger" coord="TRACE.02" className="mt-4"
+      <Panel title="Recent checks" className="mt-4"
         right={<div className="flex gap-1 flex-wrap" role="group" aria-label="Filter by verdict">
           {["all", "allow", "redact", "quarantine", "block"].map((f) => (
             <button key={f} onClick={() => setFilter(f)} aria-pressed={filter === f}
-              className="mono text-[10px] uppercase tracking-[.14em] px-2 py-1 border cursor-pointer"
-              style={filter === f ? { borderColor: "#00F0FF", color: "#00F0FF" } : { borderColor: "#2A3446", color: "#93A5BB" }}>{f}</button>))}</div>}>
+              className="text-sm px-3 min-h-[44px] border cursor-pointer"
+              style={filter === f ? { borderColor: "#E6EDF3", color: "#E6EDF3" } : { borderColor: "#2A3446", color: "#93A5BB" }}>{f}</button>))}</div>}>
         {inspections.loading ? <Skeleton /> : inspections.error ? <ErrorBanner msg={inspections.error} retry={inspections.reload} />
           : !rows.length ? <Empty msg="No inspections match this filter yet." /> : (
           <div className="overflow-x-auto"><table>
@@ -245,7 +263,7 @@ export default function Firewall() {
             <tbody>{rows.map((r, i) => (
               <tr key={s(r.id, String(i))}>
                 <td className="mono text-xs whitespace-nowrap">{dt(r.created_at)}</td>
-                <td><Stamp value={r.action} />{Boolean(r.simulation) && <span className="micro ml-1">sim</span>}</td>
+                <td><Stamp value={r.action} />{Boolean(r.simulation) && <span className="text-xs ml-1" style={{ color: "#93A5BB" }}>test</span>}</td>
                 <td className="mono">{n(r.score).toFixed(0)}</td>
                 <td className="mono text-xs">{s(r.direction)}</td>
                 <td className="mono text-xs">{n(r.latency_ms).toFixed(1)}ms</td>
@@ -256,7 +274,7 @@ export default function Firewall() {
       </Panel>
 
       <div className="grid lg:grid-cols-2 gap-4 mt-4">
-        <Panel title="Guard policy" coord="POL.01">
+        <Panel title="Rules">
           {policy.loading ? <Skeleton /> : policy.error ? <ErrorBanner msg={policy.error} retry={policy.reload} /> : (
             <div className="space-y-4">
               {numField("Quarantine threshold (jailbreak score ≥)", "quarantine_threshold", 50)}
@@ -274,16 +292,16 @@ export default function Firewall() {
               {polMsg && <p className="text-sm" role="status" style={{ color: "#39FF14" }}>{polMsg}</p>}
               {polErr && <ErrorBanner msg={polErr} />}
               <button className="btn" disabled={!canLead || polBusy} onClick={savePolicy}>
-                {polBusy ? "Committing…" : "Commit policy"}</button>
-              {!canLead && role && <p className="micro" style={{ color: "#FFB020" }}>Policy edits need secops_lead or above (you are {role}).</p>}
+                {polBusy ? "Saving…" : "Save rules"}</button>
+              {!canLead && role && <p className="text-sm" style={{ color: "#FFB020" }}>Changing rules needs the SecOps lead role or above (you are {role}).</p>}
             </div>)}
         </Panel>
 
-        <Panel title="API keys" coord="KEY.01">
+        <Panel title="API keys">
           <div id="keys">
             {secretOnce && (
-              <div className="border p-4 mb-4" style={{ borderColor: "#39FF14", background: "rgba(57,255,20,.05)" }}>
-                <div className="micro" style={{ color: "#39FF14" }}>Secret shown once — store it now</div>
+              <div className="border p-4 mb-4" style={{ borderColor: "#2A3446", background: "rgba(185,198,214,.04)" }}>
+                <div className="text-sm font-semibold" style={{ color: "#39FF14" }}>Your key — shown once, store it now</div>
                 <div className="mono text-sm break-all mt-2">{secretOnce}</div>
                 <div className="flex gap-2 mt-3"><CopyBtn text={secretOnce} label="Copy secret" />
                   <button className="btn btn-ghost" onClick={() => setSecretOnce(null)}>Dismiss</button></div>
@@ -329,7 +347,7 @@ export default function Firewall() {
                     </tr>))}</tbody></table></div>)}
             </div>
             <div className="mt-4">
-              <div className="flex justify-between items-center"><span className="micro">Guard call</span>
+              <div className="flex justify-between items-center"><span className="text-sm font-medium">Connect your app</span>
                 <CopyBtn text={`curl -X POST https://<api-host>/v1/guard/inspect -H "Authorization: Bearer ${secretOnce || "at_live_…"}" -H "Content-Type: application/json" -d '{"input":"…","direction":"input"}'`} /></div>
               <pre className="mono text-xs p-3 border mt-2 overflow-x-auto whitespace-pre" style={{ borderColor: "#161C26" }}>{`curl -X POST https://<api-host>/v1/guard/inspect \\
   -H "Authorization: Bearer ${secretOnce || "at_live_…"}" \\
