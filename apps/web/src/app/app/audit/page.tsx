@@ -1,16 +1,16 @@
 "use client";
 import { useState } from "react";
 import { api, errMsg, post } from "@/lib/api";
-import { canMutate, dt, n, pick, s, trunc } from "@/lib/format";
+import { dt, n, pick, roleAtLeast, s, trunc } from "@/lib/format";
 import { asArray, asRec, type Rec } from "@/lib/types";
 import { useLoad } from "@/lib/useLoad";
 import { Empty, ErrorBanner, Field, PageHead, Panel, Skeleton, Stamp } from "@/components/ui";
 import { useSession } from "@/components/Shell";
 
-const FRAMEWORKS = ["soc2", "iso27001", "gdpr", "dpdp", "hipaa", "pci_dss"];
+const FRAMEWORKS = ["soc2", "iso27001"];
 
 export default function Audit() {
-  const { role } = useSession(); const mutate = canMutate(role);
+  const { role } = useSession(); const canAudit = roleAtLeast(role, "auditor");
   const ledger = useLoad(() => api<unknown>("/audit?limit=100"));
   const [verify, setVerify] = useState<Rec | null>(null);
   const [verifyErr, setVerifyErr] = useState<string | null>(null);
@@ -57,10 +57,11 @@ export default function Audit() {
       <PageHead coord="SYS.05 / AUDIT" title="Hash-chained ledger"
         sub="Every verdict, revocation and policy change links prev → curr. Break one link and verification screams." />
       <Panel title="Chain integrity" coord="CHAIN.01"
-        right={<button className="btn" onClick={runVerify}>Verify chain →</button>}>
+        right={<button className="btn" disabled={!canAudit} onClick={runVerify}>Verify chain →</button>}>
         {verifyErr && <ErrorBanner msg={verifyErr} />}
-        {!verify ? <p className="text-sm" style={{ color: "#7D8B9F" }}>
-          Run verification to recompute every hash link server-side and confirm the ledger is intact.</p>
+        {!verify ? <p className="text-sm" style={{ color: "#93A5BB" }}>
+          Run verification to recompute every hash link server-side and confirm the ledger is intact.
+          {!canAudit && role ? ` Verification needs auditor or above (you are ${role}).` : ""}</p>
         : (
           <div className="flex flex-wrap items-center gap-4">
             <span className="mono px-3 py-1.5 text-xs uppercase tracking-[.18em] border"
@@ -68,7 +69,7 @@ export default function Audit() {
                            : { color: "#FF2A5F", borderColor: "#FF2A5F", background: "rgba(255,42,95,.08)" }}>
               {valid ? "✓ Chain valid" : "✕ Chain broken"}
             </span>
-            <span className="mono text-xs" style={{ color: "#7D8B9F" }}>
+            <span className="mono text-xs" style={{ color: "#93A5BB" }}>
               entries checked: {s(pick(verify, "entries_checked", "checked", "count"), String(rows.length))}
               {!!pick(verify, "broken_at", "first_broken") && ` · first broken link: ${s(pick(verify, "broken_at", "first_broken"))}`}
             </span>
@@ -87,11 +88,11 @@ export default function Audit() {
                 <td className="mono text-xs">{s(pick(r, "seq", "sequence"), String(rows.length - i))}</td>
                 <td className="mono text-xs whitespace-nowrap">{dt(pick(r, "created_at", "timestamp"))}</td>
                 <td><Stamp value={pick(r, "action", "event", "type")} label={s(pick(r, "action", "event", "type"))} />
-                  {!!pick(r, "detail", "description", "target") &&
-                    <div className="text-xs mt-1" style={{ color: "#7D8B9F" }}>{s(pick(r, "detail", "description", "target"))}</div>}</td>
+                  {!!r.detail && Object.keys(asRec(r.detail)).length > 0 &&
+                    <div className="mono text-[11px] mt-1 break-all" style={{ color: "#93A5BB" }}>{JSON.stringify(r.detail)}</div>}</td>
                 <td className="mono text-xs">{s(pick(r, "actor", "actor_email", "user"))}</td>
                 <td className="mono text-[11px] whitespace-nowrap">
-                  <span style={{ color: "#7D8B9F" }}>{trunc(pick(r, "prev_hash", "previous_hash"), 10)}</span>
+                  <span style={{ color: "#93A5BB" }}>{trunc(pick(r, "prev_hash", "previous_hash"), 10)}</span>
                   <span style={{ color: "#00F0FF" }}> → </span>
                   <span style={{ color: "#39FF14" }}>{trunc(pick(r, "hash", "curr_hash", "current_hash", "entry_hash"), 10)}</span>
                 </td>
@@ -106,10 +107,10 @@ export default function Audit() {
               {FRAMEWORKS.map((f) => <option key={f} value={f}>{f.toUpperCase()}</option>)}
             </select>
           </Field>
-          <button className="btn mt-4" disabled={!mutate} onClick={exportBundle}>Export JSON bundle ↓</button>
-          {!mutate && role && <p className="micro mt-2" style={{ color: "#FFB020" }}>Read-only role ({role}) — export disabled</p>}
+          <button className="btn mt-4" disabled={!canAudit} onClick={exportBundle}>Export JSON bundle ↓</button>
+          {!canAudit && role && <p className="micro mt-2" style={{ color: "#FFB020" }}>Evidence export needs auditor or above (you are {role}).</p>}
           {bundle && <pre className="mono text-[11px] p-3 border mt-4 max-h-56 overflow-auto whitespace-pre-wrap break-words"
-            style={{ borderColor: "#161C26", color: "#7D8B9F" }}>{bundle.slice(0, 4000)}{bundle.length > 4000 ? "\n…" : ""}</pre>}
+            style={{ borderColor: "#161C26", color: "#93A5BB" }}>{bundle.slice(0, 4000)}{bundle.length > 4000 ? "\n…" : ""}</pre>}
         </Panel>
         <Panel title="Verify a bundle" coord="EVD.02">
           <Field label="Paste bundle JSON (or upload)">
@@ -123,7 +124,7 @@ export default function Audit() {
             <span className="mono px-3 py-1.5 text-xs uppercase tracking-[.18em] border"
               style={evValid ? { color: "#39FF14", borderColor: "#39FF14" } : { color: "#FF2A5F", borderColor: "#FF2A5F" }}>
               {evValid ? "✓ Bundle valid" : "✕ Bundle invalid"}</span>
-            <span className="mono text-xs" style={{ color: "#7D8B9F" }}>
+            <span className="mono text-xs" style={{ color: "#93A5BB" }}>
               {s(pick(evVerify, "detail", "message"), "")} entries: {n(pick(evVerify, "entries_checked", "count")) || "—"}</span>
           </div>}
         </Panel>

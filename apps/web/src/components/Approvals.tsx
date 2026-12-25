@@ -36,7 +36,7 @@ export default function Approvals({ mutate }: { mutate: boolean }) {
               <div className="flex flex-wrap items-center gap-2">
                 <Stamp value={pick(r, "status")} />
                 <span className="mono text-sm">{s(pick(r, "tool", "tool_name", "action"))}</span>
-                <span className="mono text-xs" style={{ color: "#7D8B9F" }}>{dt(pick(r, "created_at"))} · {s(pick(r, "requested_by", "actor", "source"))}</span>
+                <span className="mono text-xs" style={{ color: "#93A5BB" }}>{dt(pick(r, "created_at"))} · {s(pick(r, "requested_by", "actor", "source"))}</span>
               </div>
               {!!pick(r, "arguments", "args", "payload") && (
                 <pre className="mono text-xs p-2 border mt-2 overflow-x-auto whitespace-pre-wrap break-words" style={{ borderColor: "#161C26" }}>
@@ -47,14 +47,14 @@ export default function Approvals({ mutate }: { mutate: boolean }) {
               )}
               {pending && mutate && (
                 <div className="flex flex-wrap gap-2 mt-2">
-                  <input placeholder="Reason (recorded in audit)" className="flex-1 min-w-[180px]"
+                  <input placeholder="Reason (recorded in audit)" aria-label="Decision reason" className="flex-1 min-w-[180px]"
                     value={reason[id] ?? ""} onChange={(e) => setReason({ ...reason, [id]: e.target.value })} />
-                  <button className="btn" disabled={busy !== null} onClick={() => decide(id, "approve")}>Approve</button>
-                  <button className="btn btn-danger" disabled={busy !== null} onClick={() => decide(id, "reject")}>Reject</button>
+                  <button className="btn" disabled={busy !== null} aria-label={`Approve ${s(pick(r, "kind", "tool"), "request")}`} onClick={() => decide(id, "approve")}>Approve</button>
+                  <button className="btn btn-danger" disabled={busy !== null} aria-label={`Reject ${s(pick(r, "kind", "tool"), "request")}`} onClick={() => decide(id, "reject")}>Reject</button>
                 </div>
               )}
               {!pending && !!pick(r, "reason", "decision_reason") &&
-                <p className="text-xs mt-1" style={{ color: "#7D8B9F" }}>Reason: {s(pick(r, "reason", "decision_reason"))}</p>}
+                <p className="text-xs mt-1" style={{ color: "#93A5BB" }}>Reason: {s(pick(r, "reason", "decision_reason"))}</p>}
             </li>
           );
         })}

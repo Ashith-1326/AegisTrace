@@ -21,7 +21,13 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
       const body: Record<string, string> = { email, password };
       if (mode === "register") { if (name) body.name = name; if (org) body.org_name = org; }
       if (totp) body.totp_code = totp;
-      await post(mode === "login" ? "/auth/login" : "/auth/register", body);
+      const r = await post<{ mfa_required?: boolean }>(
+        mode === "login" ? "/auth/login" : "/auth/register", body);
+      if (r?.mfa_required) {
+        setNeedMfa(true);
+        setErr("MFA is enabled on this account — enter the 6-digit code from your authenticator.");
+        return;
+      }
       router.push("/app"); router.refresh();
     } catch (ex) {
       if (ex instanceof ApiError && (ex.code === "mfa_required" || /mfa|totp|two.factor/i.test(ex.message))) {
@@ -43,7 +49,7 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
         <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} className="w-full max-w-md">
           <Link href="/" className="micro" style={{ color: "#00F0FF" }}>← AEGISTRACE</Link>
           <h1 className="text-3xl font-black uppercase mt-3">{mode === "login" ? "Enter console" : "Open a station"}</h1>
-          <p className="text-sm mt-1 mb-6" style={{ color: "#7D8B9F" }}>
+          <p className="text-sm mt-1 mb-6" style={{ color: "#93A5BB" }}>
             {mode === "login" ? "Authenticate to the signal console." : "Create your organisation and first operator account."}
           </p>
           <form onSubmit={submit} className="panel scanlines p-5 space-y-4">
@@ -67,7 +73,7 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
             <CopyBtn text="demo@aegistrace.dev" label="Copy email" />
             <CopyBtn text="aegistrace-demo" label="Copy password" />
           </div>
-          <p className="text-sm mt-5" style={{ color: "#7D8B9F" }}>
+          <p className="text-sm mt-5" style={{ color: "#93A5BB" }}>
             {mode === "login" ? <>No station yet? <Link href="/register" style={{ color: "#00F0FF" }}>Register</Link></>
               : <>Already registered? <Link href="/login" style={{ color: "#00F0FF" }}>Sign in</Link></>}
           </p>

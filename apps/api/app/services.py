@@ -1,7 +1,8 @@
-"""Domain services: plans/GST invoices, hash-chained audit, NHI risk scoring,
-tool-policy evaluation, revocation webhook delivery."""
+"""Domain services: plans/GST invoices, hash-chained audit, NHI risk scoring
++ rotation states + daily risk snapshots, tool-policy evaluation,
+revocation and alert webhook delivery."""
 from __future__ import annotations
-import fnmatch, hashlib, json, logging, re
+import fnmatch, hashlib, hmac, json, logging, re, time
 from datetime import datetime, timedelta, timezone
 import httpx
 from sqlalchemy import func, select
@@ -122,22 +123,39 @@ def nhi_assessment(nhi: m.Nhi, at: datetime | None = None) -> dict:
     score = _PRIVILEGE_BASE.get(nhi.privilege_level, 25)
 
     rotated = _aware(nhi.last_rotated_at)
+    interval_days = max(1, getattr(nhi, "rotation_interval_days", 90) or 90)
+    # rotation_state is the reminder vocabulary (ok/due_soon/overdue/
+    # never_rotated); rotation_status keeps the legacy values
+    # (fresh/due/overdue/never) for existing clients.
     if rotated is None:
         rotation_status = "never"
+        rotation_state = "never_rotated"
+        days_since_rotation = None
+        rotation_due_at = None
         score += 15
         findings.append({"type": "never_rotated", "severity": "high",
                          "detail": "no rotation on record"})
     else:
         age_days = (at - rotated).days
-        if age_days <= 30:
-            rotation_status = "fresh"
-        elif age_days <= 90:
-            rotation_status = "due"
-        else:
+        days_since_rotation = age_days
+        rotation_due_at = rotated + timedelta(days=interval_days)
+        due_soon_window = min(30, max(1, interval_days // 3))
+        if age_days > interval_days:
             rotation_status = "overdue"
+            rotation_state = "overdue"
             score += 10
             findings.append({"type": "stale", "severity": "medium",
-                             "detail": f"last rotated {age_days} days ago (>90)"})
+                             "detail": (f"last rotated {age_days} days ago "
+                                        f"(>{interval_days}-day rotation interval)")})
+        elif age_days > interval_days - due_soon_window:
+            rotation_status = "due"
+            rotation_state = "due_soon"
+        elif age_days <= 30:
+            rotation_status = "fresh"
+            rotation_state = "ok"
+        else:
+            rotation_status = "due"
+            rotation_state = "ok"
     used = _aware(nhi.last_used_at)
     if used is not None and (at - used).days > 90 and rotation_status != "overdue":
         score += 10
@@ -169,7 +187,66 @@ def nhi_assessment(nhi: m.Nhi, at: datetime | None = None) -> dict:
     else:
         status = "active"
     return {"risk_score": max(0, min(100, score)), "status": status,
-            "rotation_status": rotation_status, "findings": findings}
+            "rotation_status": rotation_status,
+            "rotation_state": rotation_state,
+            "rotation_interval_days": interval_days,
+            "days_since_rotation": days_since_rotation,
+            "rotation_due_at": (rotation_due_at.isoformat()
+                                if rotation_due_at else None),
+            "findings": findings}
+
+
+ROTATION_STATES = ("ok", "due_soon", "overdue", "never_rotated")
+
+
+def rotation_summary(nhis: list[m.Nhi],
+                     at: datetime | None = None) -> dict:
+    """Counts by rotation_state over non-revoked NHIs."""
+    counts = {state: 0 for state in ROTATION_STATES}
+    for nhi in nhis:
+        if nhi.status == "revoked":
+            continue
+        counts[nhi_assessment(nhi, at=at)["rotation_state"]] += 1
+    return counts
+
+
+def _severity_band(risk_score: int) -> str:
+    if risk_score >= 80:
+        return "critical"
+    if risk_score >= 60:
+        return "high"
+    if risk_score >= 30:
+        return "medium"
+    return "low"
+
+
+async def record_nhi_snapshot(db: AsyncSession, org_id: str, source: str,
+                              at: datetime | None = None) -> m.NhiRiskSnapshot:
+    """Upsert today's (UTC) NHI risk snapshot for the org: at most one row
+    per org per day, refreshed with current values on each call. Caller
+    commits. Revoked NHIs are excluded from the risk aggregates."""
+    at = at or datetime.now(timezone.utc)
+    rows = (await db.execute(select(m.Nhi).where(
+        m.Nhi.org_id == org_id, m.Nhi.status != "revoked"))).scalars().all()
+    scores = [nhi_assessment(row, at=at)["risk_score"] for row in rows]
+    severity_counts = {band: 0 for band in ("critical", "high", "medium", "low")}
+    for score in scores:
+        severity_counts[_severity_band(score)] += 1
+    snapshot = (await db.execute(select(m.NhiRiskSnapshot).where(
+        m.NhiRiskSnapshot.org_id == org_id,
+        m.NhiRiskSnapshot.snapshot_date == at.date()))).scalar_one_or_none()
+    if snapshot is None:
+        snapshot = m.NhiRiskSnapshot(org_id=org_id, snapshot_date=at.date())
+        db.add(snapshot)
+    snapshot.avg_risk = round(sum(scores) / len(scores), 2) if scores else 0.0
+    snapshot.max_risk = max(scores) if scores else 0
+    snapshot.total_nhis = len(rows)
+    snapshot.severity_counts = severity_counts
+    snapshot.rotation_counts = rotation_summary(list(rows), at=at)
+    if snapshot.source != "seed_history" or source != "seed_history":
+        snapshot.source = source
+    await db.flush()
+    return snapshot
 
 
 # ------------------------------------------------------------ tool policy ---
@@ -261,6 +338,90 @@ async def deliver_revocation_webhook(org: m.Org, nhi: m.Nhi) -> dict:
     except Exception as exc:
         log.warning("revocation webhook delivery failed: %s", type(exc).__name__)
         return {"status": "delivery_failed", "detail": type(exc).__name__}
+
+
+# ------------------------------------------------------ alert webhook call ---
+async def send_alert_webhook(url: str, body: bytes, headers: dict) -> int:
+    """Default alert sender: HTTPS POST, no redirects, bounded timeout.
+    Returns the HTTP status. Tests monkeypatch this function - the test
+    suite never calls the real network (WEBHOOK_DELIVERY=disabled plus
+    an injected sender)."""
+    async with httpx.AsyncClient(
+            timeout=settings.alert_webhook_timeout_seconds,
+            follow_redirects=False, trust_env=False) as client:
+        resp = await client.post(url, content=body, headers=headers)
+    return resp.status_code
+
+
+def sign_alert_payload(secret: str, timestamp: int, body: bytes) -> str:
+    """Stripe-style signing: HMAC-SHA256 over "<timestamp>.<body>".
+    Receivers verify with the shared secret and reject stale timestamps."""
+    digest = hmac.new(secret.encode(), f"{timestamp}.".encode() + body,
+                      hashlib.sha256).hexdigest()
+    return f"sha256={digest}"
+
+
+async def deliver_alert_webhook(db: AsyncSession, org: m.Org,
+                                inspection: m.Inspection) -> dict | None:
+    """Fire the tenant alert webhook for a BLOCK/QUARANTINE inspection.
+
+    Best-effort: SSRF-validates the URL immediately before sending,
+    HMAC-signs the payload, records an AlertWebhookAttempt row for every
+    outcome, and never raises - alerting must not break the inspect
+    response. Returns the attempt summary, or None when no alert webhook
+    is configured. Caller commits (attempt row is flushed here)."""
+    if not org.alert_webhook_url:
+        return None
+    attempt = m.AlertWebhookAttempt(
+        org_id=org.id, inspection_id=inspection.id,
+        event="guard.inspection", action=inspection.action)
+    db.add(attempt)
+    if settings.webhook_delivery == "disabled":
+        attempt.status = "disabled"
+        attempt.detail = "WEBHOOK_DELIVERY=disabled"
+        await db.flush()
+        return {"status": attempt.status}
+    try:
+        validate_url(org.alert_webhook_url, resolve=True)
+    except Exception as exc:  # ApiError or DNS weirdness: record, do not call
+        attempt.status = "blocked_ssrf_guard"
+        attempt.detail = str(getattr(exc, "detail", exc))[:200]
+        await db.flush()
+        return {"status": attempt.status, "detail": attempt.detail}
+    payload = {
+        "event": "guard.inspection",
+        "org_id": org.id,
+        "inspection_id": inspection.id,
+        "action": inspection.action,
+        "score": inspection.score,
+        "direction": inspection.direction,
+        "source": inspection.source,
+        "simulation": bool(inspection.simulation),
+        "findings": [{"layer": f.get("layer"), "type": f.get("type"),
+                      "severity": f.get("severity")}
+                     for f in (inspection.findings or [])],
+        "created_at": (inspection.created_at.isoformat()
+                       if inspection.created_at else None),
+    }
+    body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    timestamp = int(time.time())
+    headers = {
+        "Content-Type": "application/json",
+        "X-AegisTrace-Event": "guard.inspection",
+        "X-AegisTrace-Timestamp": str(timestamp),
+        "X-AegisTrace-Signature": sign_alert_payload(
+            org.alert_webhook_secret or "", timestamp, body),
+    }
+    try:
+        status_code = await send_alert_webhook(org.alert_webhook_url, body, headers)
+        attempt.http_status = status_code
+        attempt.status = "delivered" if status_code < 400 else "http_error"
+    except Exception as exc:
+        log.warning("alert webhook delivery failed: %s", type(exc).__name__)
+        attempt.status = "delivery_failed"
+        attempt.detail = type(exc).__name__
+    await db.flush()
+    return {"status": attempt.status, "http_status": attempt.http_status}
 
 
 GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")

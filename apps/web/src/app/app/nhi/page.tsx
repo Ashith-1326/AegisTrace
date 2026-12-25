@@ -1,7 +1,7 @@
 "use client";
 import { useMemo, useState } from "react";
 import { api, errMsg, post } from "@/lib/api";
-import { canMutate, dt, n, pick, riskColor, s } from "@/lib/format";
+import { canMutate, dt, n, pick, riskColor, roleAtLeast, s } from "@/lib/format";
 import { asArray, asRec, type Rec } from "@/lib/types";
 import { useLoad } from "@/lib/useLoad";
 import { Empty, ErrorBanner, Field, Modal, PageHead, Panel, Skeleton, Stamp } from "@/components/ui";
@@ -48,7 +48,7 @@ function BlastGraph({ graph }: { graph: Rec }) {
               <rect x={p[0] - 7} y={p[1] - 7} width={14} height={14} fill="#07090D" stroke={c} strokeWidth={hover === id ? 2.4 : 1.4}
                 transform={`rotate(45 ${p[0]} ${p[1]})`} />
               <circle cx={p[0]} cy={p[1]} r={2.4} fill={c} />
-              <text x={p[0] + 11} y={p[1] + 3} fill={hover === id ? "#E6EDF3" : "#7D8B9F"}
+              <text x={p[0] + 11} y={p[1] + 3} fill={hover === id ? "#E6EDF3" : "#93A5BB"}
                 fontSize={10} fontFamily="ui-monospace, monospace">
                 {s(pick(node, "label", "name", "type"), id.slice(0, 8))} · {risk.toFixed(0)}
               </text>
@@ -57,9 +57,57 @@ function BlastGraph({ graph }: { graph: Rec }) {
         })}
       </svg>
       <div className="flex gap-4 mono text-[11px] flex-wrap">
-        <span style={{ color: "#00F0FF" }}>◆ LOW</span><span style={{ color: "#8B5CF6" }}>◆ MED</span>
+        <span style={{ color: "#00F0FF" }}>◆ LOW</span><span style={{ color: "#A78BFA" }}>◆ MED</span>
         <span style={{ color: "#FFB020" }}>◆ HIGH</span><span style={{ color: "#FF2A5F" }}>◆ CRITICAL</span>
-        <span style={{ color: "#7D8B9F" }}>Hover a contact to trace its blast edges.</span>
+        <span style={{ color: "#93A5BB" }}>Hover a contact to trace its blast edges.</span>
+      </div>
+    </div>
+  );
+}
+
+
+const ROTATION_LABEL: Record<string, string> = {
+  ok: "ROTATION OK", due_soon: "DUE SOON", overdue: "OVERDUE", never_rotated: "NEVER ROTATED",
+};
+
+function RiskTrend({ items }: { items: Rec[] }) {
+  const pts = items
+    .map((r) => ({ date: s(r.date, ""), avg: n(r.avg_risk), max: n(r.max_risk), total: n(r.total_nhis) }))
+    .filter((r) => r.date);
+  if (!pts.length)
+    return <Empty msg="No risk snapshots yet. Snapshots are recorded daily and on every NHI change; check back after registering identities." />;
+  const W = 640, H = 180, pad = 28;
+  const x = (i: number) => pad + (pts.length === 1 ? (W - 2 * pad) / 2 : (i / (pts.length - 1)) * (W - 2 * pad));
+  const y = (v: number) => H - pad - (Math.max(0, Math.min(100, v)) / 100) * (H - 2 * pad);
+  const line = (key: "avg" | "max") => pts.map((r, i) => `${x(i)},${y(r[key])}`).join(" ");
+  const last = pts[pts.length - 1]!;
+  return (
+    <div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img"
+        aria-label={`NHI risk trend, ${pts.length} daily snapshots. Latest average risk ${last.avg.toFixed(1)}, maximum ${last.max.toFixed(0)}, across ${last.total} identities.`}>
+        {[0, 25, 50, 75, 100].map((v) => (
+          <g key={v}>
+            <line x1={pad} x2={W - pad} y1={y(v)} y2={y(v)} stroke="#161C26" />
+            <text x={4} y={y(v) + 3} fill="#93A5BB" fontSize={9} fontFamily="ui-monospace, monospace">{v}</text>
+          </g>
+        ))}
+        <polyline points={line("max")} fill="none" stroke="#FF2A5F" strokeWidth={1.4} strokeDasharray="4 3" />
+        <polyline points={line("avg")} fill="none" stroke="#00F0FF" strokeWidth={2} />
+        {pts.map((r, i) => (
+          <g key={r.date + i}>
+            <circle cx={x(i)} cy={y(r.avg)} r={3} fill="#00F0FF">
+              <title>{`${r.date}: avg ${r.avg.toFixed(1)}, max ${r.max.toFixed(0)}, ${r.total} NHIs`}</title>
+            </circle>
+            <circle cx={x(i)} cy={y(r.max)} r={2.4} fill="#FF2A5F" />
+          </g>
+        ))}
+        <text x={pad} y={H - 8} fill="#93A5BB" fontSize={9} fontFamily="ui-monospace, monospace">{pts[0]!.date}</text>
+        <text x={W - pad} y={H - 8} textAnchor="end" fill="#93A5BB" fontSize={9} fontFamily="ui-monospace, monospace">{last.date}</text>
+      </svg>
+      <div className="flex gap-4 mono text-[11px] flex-wrap">
+        <span style={{ color: "#00F0FF" }}>— AVG RISK {last.avg.toFixed(1)}</span>
+        <span style={{ color: "#FF2A5F" }}>- - MAX RISK {last.max.toFixed(0)}</span>
+        <span style={{ color: "#93A5BB" }}>{pts.length} daily snapshot{pts.length === 1 ? "" : "s"} · revoked identities excluded</span>
       </div>
     </div>
   );
@@ -67,29 +115,38 @@ function BlastGraph({ graph }: { graph: Rec }) {
 
 export default function Nhi() {
   const { role } = useSession(); const mutate = canMutate(role);
-  const list = useLoad(() => api<unknown>("/nhis"));
+  const canLead = roleAtLeast(role, "secops_lead");
+  const list = useLoad(() => api<Rec>("/nhis"));
   const graph = useLoad(() => api<Rec>("/nhis/graph"));
-  const [form, setForm] = useState({ name: "", type: "api_key", owner: "", scopes: "", expires_at: "" });
+  const trend = useLoad(() => api<Rec>("/nhis/risk-trend?days=30"));
+  const [form, setForm] = useState({ name: "", kind: "api_key", provider: "", owner: "",
+    privilege_level: "standard", scopes: "", rotation_interval_days: "90", expires_at: "" });
   const [err, setErr] = useState<string | null>(null);
   const [revoking, setRevoking] = useState<Rec | null>(null);
   const [reason, setReason] = useState("");
   const rows = asArray(list.data);
+  const rotation = asRec(asRec(list.data?.summary).rotation);
+  const trendRotation = asRec(trend.data?.rotation_summary);
 
   async function create() {
     setErr(null);
     try {
-      await post("/nhis", { name: form.name, type: form.type, owner: form.owner || undefined,
-        scopes: form.scopes ? form.scopes.split(",").map((x) => x.trim()).filter(Boolean) : undefined,
-        expires_at: form.expires_at || undefined });
-      setForm({ name: "", type: "api_key", owner: "", scopes: "", expires_at: "" });
-      void list.reload(); void graph.reload();
+      await post("/nhis", { name: form.name, kind: form.kind,
+        provider: form.provider || undefined, owner: form.owner || undefined,
+        privilege_level: form.privilege_level,
+        scopes: form.scopes ? form.scopes.split(",").map((x) => x.trim()).filter(Boolean) : [],
+        rotation_interval_days: Number(form.rotation_interval_days) || 90,
+        expires_at: form.expires_at ? new Date(form.expires_at).toISOString() : undefined });
+      setForm({ name: "", kind: "api_key", provider: "", owner: "", privilege_level: "standard",
+        scopes: "", rotation_interval_days: "90", expires_at: "" });
+      void list.reload(); void graph.reload(); void trend.reload();
     } catch (e) { setErr(errMsg(e)); }
   }
   async function revoke() {
     if (!revoking) return; setErr(null);
     try {
-      await post(`/nhis/${s(revoking.id, "")}/revoke`, { reason });
-      setRevoking(null); setReason(""); void list.reload(); void graph.reload();
+      await post(`/nhis/${s(revoking.id, "")}/revoke`, { confirm: true, reason });
+      setRevoking(null); setReason(""); void list.reload(); void graph.reload(); void trend.reload();
     } catch (e) { setErr(errMsg(e)); }
   }
 
@@ -108,22 +165,53 @@ export default function Nhi() {
             <Field label="Name"><input disabled={!mutate} value={form.name} placeholder="ci-deploy-token"
               onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Type"><select disabled={!mutate} value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })}>
-                {["api_key", "service_account", "oauth_token", "ssh_key", "agent_credential", "webhook_secret"].map((t) =>
+              <Field label="Kind"><select disabled={!mutate} value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })}>
+                {["api_key", "service_account", "oauth_token", "ci_secret"].map((t) =>
                   <option key={t} value={t}>{t}</option>)}
               </select></Field>
+              <Field label="Provider"><input disabled={!mutate} value={form.provider} placeholder="aws / github / internal"
+                onChange={(e) => setForm({ ...form, provider: e.target.value })} /></Field>
               <Field label="Owner"><input disabled={!mutate} value={form.owner} placeholder="platform-team"
                 onChange={(e) => setForm({ ...form, owner: e.target.value })} /></Field>
+              <Field label="Privilege"><select disabled={!mutate} value={form.privilege_level}
+                onChange={(e) => setForm({ ...form, privilege_level: e.target.value })}>
+                {["low", "standard", "admin", "owner"].map((t) => <option key={t} value={t}>{t}</option>)}
+              </select></Field>
             </div>
             <Field label="Scopes (comma separated)"><input disabled={!mutate} value={form.scopes} placeholder="deploy:prod, read:logs"
               onChange={(e) => setForm({ ...form, scopes: e.target.value })} /></Field>
-            <Field label="Expires"><input type="date" disabled={!mutate} value={form.expires_at}
-              onChange={(e) => setForm({ ...form, expires_at: e.target.value })} /></Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Rotation interval (days)"><input type="number" min={1} max={3650} disabled={!mutate}
+                value={form.rotation_interval_days}
+                onChange={(e) => setForm({ ...form, rotation_interval_days: e.target.value })} /></Field>
+              <Field label="Expires"><input type="date" disabled={!mutate} value={form.expires_at}
+                onChange={(e) => setForm({ ...form, expires_at: e.target.value })} /></Field>
+            </div>
             <button className="btn w-full" disabled={!mutate || !form.name.trim()} onClick={create}>Put on scope →</button>
             {!mutate && role && <p className="micro" style={{ color: "#FFB020" }}>Read-only role ({role})</p>}
           </div>
         </Panel>
       </div>
+
+      <Panel title="Risk trend & rotation posture" coord="NHI.TREND" className="mt-4">
+        {trend.loading ? <Skeleton rows={5} /> : trend.error ? <ErrorBanner msg={trend.error} retry={trend.reload} /> : (
+          <div className="grid lg:grid-cols-4 gap-4">
+            <div className="lg:col-span-3"><RiskTrend items={asArray(trend.data?.items)} /></div>
+            <div className="space-y-2" aria-label="Rotation summary">
+              {(["ok", "due_soon", "overdue", "never_rotated"] as const).map((state) => (
+                <div key={state} className="flex items-center justify-between gap-2 border px-3 py-2" style={{ borderColor: "#161C26" }}>
+                  <Stamp value={state} label={ROTATION_LABEL[state]} />
+                  <span className="mono text-lg font-bold">
+                    {n(pick(trendRotation, state) ?? pick(rotation, state)).toLocaleString("en-IN")}</span>
+                </div>
+              ))}
+              <p className="text-xs" style={{ color: "#93A5BB" }}>
+                Counts exclude revoked identities. Due-soon window is the last third of each
+                identity&apos;s rotation interval (max 30 days).
+              </p>
+            </div>
+          </div>)}
+      </Panel>
 
       <Panel title="Identity ledger" coord="NHI.02" className="mt-4">
         {list.loading ? <Skeleton /> : list.error ? <ErrorBanner msg={list.error} retry={list.reload} />
@@ -135,39 +223,49 @@ export default function Nhi() {
               const findings = asArray(r.findings);
               return <tr key={s(r.id, String(i))}>
                 <td><div className="font-semibold">{s(pick(r, "name", "label"))}</div>
-                  <div className="mono text-[11px]" style={{ color: "#7D8B9F" }}>{s(pick(r, "owner"))}</div></td>
-                <td className="mono text-xs">{s(pick(r, "type", "kind"))}</td>
+                  <div className="mono text-[11px]" style={{ color: "#93A5BB" }}>{s(pick(r, "owner"))}</div></td>
+                <td className="mono text-xs">{s(pick(r, "kind", "type"))}<div style={{ color: "#93A5BB" }}>{s(pick(r, "provider"), "")}</div></td>
                 <td><span className="mono font-bold" style={{ color: riskColor(risk) }}>{risk.toFixed(0)}</span>
                   <div className="h-[4px] w-16 mt-1" style={{ background: "#161C26" }}>
                     <div className="h-full" style={{ width: `${Math.min(100, risk)}%`, background: riskColor(risk) }} /></div></td>
                 <td><div className="flex flex-wrap gap-1">{findings.length
                   ? findings.slice(0, 3).map((f, j) => <Stamp key={j} value={pick(f, "severity", "type")} label={s(pick(f, "type", "severity"))} />)
                   : <span className="mono text-xs" style={{ color: "#39FF14" }}>CLEAN</span>}</div></td>
-                <td className="mono text-xs">{s(pick(r, "rotation_status", "rotation"), "") || dt(pick(r, "last_rotated_at", "rotated_at"))}</td>
+                <td>
+                  <Stamp value={pick(r, "rotation_state", "rotation_status")}
+                    label={ROTATION_LABEL[s(pick(r, "rotation_state"), "")] ?? s(pick(r, "rotation_state", "rotation_status")).toUpperCase()} />
+                  <div className="mono text-[11px] mt-1" style={{ color: "#93A5BB" }}>
+                    {r.days_since_rotation == null ? "no rotation on record"
+                      : `${n(r.days_since_rotation)}d since rotation · every ${n(r.rotation_interval_days, 90)}d`}
+                    {r.rotation_due_at ? <><br />due {dt(r.rotation_due_at)}</> : null}
+                  </div>
+                </td>
                 <td className="mono text-xs">{dt(pick(r, "expires_at", "expiry"))}</td>
                 <td><Stamp value={pick(r, "status")} /></td>
-                <td>{mutate && !/revoked|disabled/i.test(s(pick(r, "status"), "")) &&
-                  <button className="btn btn-danger !px-2 !py-1" onClick={() => setRevoking(r)}>Revoke</button>}</td>
+                <td>{canLead && !/revoked|disabled/i.test(s(pick(r, "status"), "")) &&
+                  <button className="btn btn-danger !px-2 !py-1" aria-label={`Request revocation of ${s(pick(r, "name"))}`}
+                    onClick={() => setRevoking(r)}>Revoke</button>}</td>
               </tr>;
             })}</tbody>
           </table></div>)}
       </Panel>
 
       <Panel title="Approvals queue" coord="APR.01" className="mt-4">
-        <Approvals mutate={mutate} />
+        <Approvals mutate={canLead} />
       </Panel>
 
       {revoking && (
         <Modal title="Revoke identity" onClose={() => setRevoking(null)}>
           <p className="text-sm" style={{ color: "#B9C6D6" }}>
-            Revoking <span className="mono" style={{ color: "#FF2A5F" }}>{s(pick(revoking, "name"))}</span> cuts
-            every edge in its blast radius. This is recorded in the audit ledger.
+            Requesting revocation of <span className="mono" style={{ color: "#FF2A5F" }}>{s(pick(revoking, "name"))}</span> puts
+            it into the approval queue; on approval it is marked revoked and the org revocation
+            webhook is attempted. AegisTrace cannot revoke the credential inside the provider for you.
           </p>
           <div className="mt-4"><Field label="Reason (required for audit)">
             <textarea rows={3} autoFocus value={reason} onChange={(e) => setReason(e.target.value)}
               placeholder="e.g. Leaked in CI log, rotating to vault-managed credential" /></Field></div>
           <div className="flex gap-2 mt-4">
-            <button className="btn btn-danger flex-1" disabled={!reason.trim()} onClick={revoke}>Confirm revoke</button>
+            <button className="btn btn-danger flex-1" disabled={!reason.trim()} onClick={revoke}>Request revocation</button>
             <button className="btn btn-ghost" onClick={() => setRevoking(null)}>Abort</button>
           </div>
         </Modal>

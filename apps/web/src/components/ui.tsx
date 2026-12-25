@@ -1,5 +1,5 @@
 "use client";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
 import { actionKind, KIND_COLOR, n, s } from "@/lib/format";
 import type { Rec } from "@/lib/types";
@@ -37,12 +37,12 @@ export function PageHead({ coord, title, sub }: { coord: string; title: string; 
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="mb-6">
       <div className="micro" style={{ color: "#00F0FF" }}>{coord}</div>
       <h1 className="text-3xl sm:text-4xl font-black uppercase tracking-tight leading-none mt-1">{title}</h1>
-      {sub && <p className="text-sm mt-2 max-w-2xl" style={{ color: "#7D8B9F" }}>{sub}</p>}
+      {sub && <p className="text-sm mt-2 max-w-2xl" style={{ color: "#93A5BB" }}>{sub}</p>}
     </motion.div>
   );
 }
 export function Skeleton({ rows = 4 }: { rows?: number }) {
-  return <div className="space-y-2" aria-label="Loading">{Array.from({ length: rows }).map((_, i) => (
+  return <div className="space-y-2" role="status" aria-label="Loading"><span className="sr-only">Loading…</span>{Array.from({ length: rows }).map((_, i) => (
     <div key={i} className="skel" style={{ width: `${92 - i * 11}%` }} />))}</div>;
 }
 export function ErrorBanner({ msg, retry }: { msg: string; retry?: () => void }) {
@@ -57,7 +57,7 @@ export function ErrorBanner({ msg, retry }: { msg: string; retry?: () => void })
 }
 export function Empty({ msg }: { msg: string }) {
   return <div className="border border-dashed p-6 text-center" style={{ borderColor: "#161C26" }}>
-    <div className="micro mb-1">No contacts on scope</div><p className="text-sm" style={{ color: "#7D8B9F" }}>{msg}</p></div>;
+    <div className="micro mb-1">No contacts on scope</div><p className="text-sm" style={{ color: "#93A5BB" }}>{msg}</p></div>;
 }
 export function Meter({ label, used, limit, color = "#00F0FF" }: { label: string; used: unknown; limit: unknown; color?: string }) {
   const u = n(used), l = n(limit);
@@ -67,7 +67,9 @@ export function Meter({ label, used, limit, color = "#00F0FF" }: { label: string
     <div>
       <div className="flex justify-between gap-2"><span className="micro">{label}</span>
         <span className="mono text-xs">{u.toLocaleString("en-IN")}{l > 0 ? ` / ${l.toLocaleString("en-IN")}` : ""}</span></div>
-      <div className="h-[6px] mt-1 border" style={{ borderColor: "#161C26", background: "#07090D" }}>
+      <div className="h-[6px] mt-1 border" role="progressbar" aria-label={label}
+        aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}
+        style={{ borderColor: "#161C26", background: "#07090D" }}>
         <motion.div className="h-full" style={{ background: c }} initial={{ width: 0 }} animate={{ width: `${pct}%` }} />
       </div>
     </div>
@@ -75,11 +77,11 @@ export function Meter({ label, used, limit, color = "#00F0FF" }: { label: string
 }
 export function ScoreGauge({ score, label = "Risk score" }: { score: number; label?: string }) {
   const pct = Math.max(0, Math.min(100, score));
-  const c = pct >= 80 ? "#FF2A5F" : pct >= 50 ? "#FFB020" : pct >= 25 ? "#8B5CF6" : "#00F0FF";
+  const c = pct >= 80 ? "#FF2A5F" : pct >= 50 ? "#FFB020" : pct >= 25 ? "#A78BFA" : "#00F0FF";
   return (
-    <div>
+    <div role="img" aria-label={`${label}: ${pct.toFixed(0)} of 100`}>
       <div className="flex justify-between"><span className="micro">{label}</span>
-        <span className="mono text-2xl font-bold" style={{ color: c }}>{pct.toFixed(0)}<span className="text-xs" style={{ color: "#7D8B9F" }}>/100</span></span></div>
+        <span className="mono text-2xl font-bold" style={{ color: c }}>{pct.toFixed(0)}<span className="text-xs" style={{ color: "#93A5BB" }}>/100</span></span></div>
       <div className="flex gap-[3px] mt-2" aria-hidden>
         {Array.from({ length: 20 }).map((_, i) => (
           <motion.div key={i} className="h-4 flex-1" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: i * 0.02 }}
@@ -106,7 +108,10 @@ export function Findings({ items }: { items: unknown }) {
         <li key={i} className="py-2 flex flex-wrap items-center gap-2">
           <Stamp value={f.severity ?? f.type ?? f.category ?? "finding"} label={s(f.severity ?? f.type ?? "finding")} />
           <span className="mono text-xs">{s(f.type ?? f.name ?? f.rule ?? f.id)}</span>
-          <span className="text-xs flex-1" style={{ color: "#7D8B9F" }}>{s(f.message ?? f.description ?? f.detail ?? f.evidence, "")}</span>
+          {!!f.nhi_name && <span className="mono text-xs" style={{ color: "#00F0FF" }}>{s(f.nhi_name)}</span>}
+          {!!f.category && <span className="mono text-xs" style={{ color: "#A78BFA" }}>
+            {s(f.category).replace(/_/g, " ")}{f.similarity !== undefined ? ` · sim ${n(f.similarity).toFixed(3)}` : ""}</span>}
+          <span className="text-xs flex-1" style={{ color: "#93A5BB" }}>{s(f.message ?? f.description ?? f.detail ?? f.evidence, "")}</span>
           {f.score !== undefined && <span className="mono text-xs">{n(f.score).toFixed(0)}</span>}
         </li>
       ))}
@@ -117,6 +122,11 @@ export function Field({ label, children }: { label: string; children: ReactNode 
   return <label><span className="micro block mb-1">{label}</span>{children}</label>;
 }
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center p-4" style={{ background: "rgba(7,9,13,.82)" }}
       onClick={onClose} role="dialog" aria-modal="true" aria-label={title}>
@@ -124,7 +134,7 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
         className="panel scanlines w-full max-w-md p-5" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-4">
           <h3 className="font-bold uppercase tracking-[.12em] text-sm">{title}</h3>
-          <button className="mono cursor-pointer" onClick={onClose} aria-label="Close">✕</button>
+          <button className="mono cursor-pointer" onClick={onClose} aria-label="Close dialog">✕</button>
         </div>
         {children}
       </motion.div>
@@ -132,3 +142,22 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
   );
 }
 export const inputCls = "mono text-sm";
+
+export function Sparkline({ values, label, color = "#00F0FF" }: {
+  values: number[]; label: string; color?: string;
+}) {
+  if (!values.length) return <Empty msg="No snapshots recorded yet." />;
+  const W = 320, H = 72, pad = 6;
+  const max = Math.max(100, ...values);
+  const x = (i: number) => pad + (values.length === 1 ? (W - 2 * pad) / 2 : (i / (values.length - 1)) * (W - 2 * pad));
+  const y = (v: number) => H - pad - (Math.max(0, Math.min(max, v)) / max) * (H - 2 * pad);
+  const last = values[values.length - 1]!;
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img"
+      aria-label={`${label}: ${values.length} points, latest ${last.toFixed(1)}`}>
+      <polyline points={values.map((v, i) => `${x(i)},${y(v)}`).join(" ")}
+        fill="none" stroke={color} strokeWidth={2} />
+      {values.map((v, i) => <circle key={i} cx={x(i)} cy={y(v)} r={2.6} fill={color} />)}
+    </svg>
+  );
+}

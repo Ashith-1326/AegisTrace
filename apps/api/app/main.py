@@ -24,7 +24,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import guard, models as m, services
+from . import guard, models as m, ratelimit, services
 from .config import settings
 from .db import SessionLocal, get_db, init_db
 from .errors import ApiError
@@ -265,7 +265,8 @@ def user_json(u):
 
 def org_json(o):
     return {"id": o.id, "name": o.name, "slug": o.slug, "plan": o.plan,
-            "gstin": o.gstin, "state_code": o.state_code, "webhook_url": o.webhook_url}
+            "gstin": o.gstin, "state_code": o.state_code, "webhook_url": o.webhook_url,
+            "alert_webhook_configured": bool(o.alert_webhook_url)}
 
 
 def iso(dt):
@@ -504,7 +505,10 @@ async def mfa_disable(body: MfaDisableIn, p: Principal = Depends(principal),
 # ------------------------------------------------------------------- guard ---
 class InspectIn(Strict):
     input: str = Field(min_length=1, max_length=20000)
-    direction: Literal["prompt", "output", "tool"] = "prompt"
+    # "input" (default) scans a user prompt, "output" scans an LLM response
+    # for secret/PII/system-prompt leaks, "tool" scans a tool-call payload.
+    # "prompt" is a legacy alias for "input", normalised before storage.
+    direction: Literal["input", "prompt", "output", "tool"] = "input"
     source: str = Field(default="", max_length=200)
     metadata: dict = Field(default_factory=dict)
 
@@ -517,18 +521,31 @@ def inspection_json(row: m.Inspection) -> dict:
             "simulation": bool(row.simulation), "created_at": iso(row.created_at)}
 
 
-async def run_inspection(db, org_id: str, body: InspectIn, simulation: bool) -> m.Inspection:
+async def run_inspection(db, org_id: str, body: InspectIn, simulation: bool,
+                         api_key_id: str | None = None) -> m.Inspection:
     policy = await get_guard_policy(db, org_id)
-    result = guard.inspect(body.input, policy_json(policy))
+    direction = guard.normalise_direction(body.direction)
+    result = guard.inspect(body.input, policy_json(policy), direction=direction)
     row = m.Inspection(org_id=org_id, action=result["action"], score=result["score"],
                        redacted_input=result["redacted_input"],
                        input_hash=result["input_hash"], findings=result["findings"],
                        trace=result["trace"], latency_ms=result["latency_ms"],
-                       direction=body.direction, source=body.source,
-                       simulation=simulation)
+                       direction=direction, source=body.source,
+                       simulation=simulation, api_key_id=api_key_id)
     db.add(row)
     await db.commit()
     await db.refresh(row)
+    # Alert webhook on BLOCK/QUARANTINE for real (non-simulation) traffic.
+    # Best-effort: delivery failures are recorded, never raised.
+    if not simulation and row.action in ("BLOCK", "QUARANTINE"):
+        org = await db.get(m.Org, org_id)
+        if org is not None and org.alert_webhook_url:
+            try:
+                await services.deliver_alert_webhook(db, org, row)
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                log.warning("alert webhook recording failed", exc_info=True)
     return row
 
 
@@ -552,10 +569,52 @@ async def guard_inspect(body: InspectIn, request: Request,
     if org is None:
         raise HTTPException(401, "Invalid API key")
     await _bind_rls(db, org.id)
+    # Per-key sliding-window rate limit (in-memory, single-instance).
+    limit = row.rate_limit_per_minute or settings.api_key_rate_limit_per_minute
+    allowed, retry_after, remaining = ratelimit.check(row.id, limit)
+    if not allowed:
+        return JSONResponse(
+            status_code=429,
+            content={"detail": f"Rate limit exceeded ({limit} requests/minute "
+                               f"for this API key)",
+                     "code": "rate_limit_exceeded",
+                     "retry_after_seconds": retry_after},
+            headers={"Retry-After": str(retry_after),
+                     "X-RateLimit-Limit": str(limit),
+                     "X-RateLimit-Remaining": "0"})
+    # Monthly quota: per-key quota counted on this key's inspections, else
+    # the org plan's inspected_requests limit counted org-wide. Simulations
+    # never count. Exceeded quota is 402 (upgrade / wait for next month).
+    if row.monthly_quota is not None:
+        quota = row.monthly_quota
+        used = (await db.execute(select(func.count(m.Inspection.id)).where(
+            m.Inspection.api_key_id == row.id,
+            m.Inspection.simulation.is_(False),
+            m.Inspection.created_at >= services.month_start()))).scalar() or 0
+        quota_scope = "API key"
+    else:
+        quota = services.PLAN_BY_ID.get(
+            org.plan, services.PLAN_BY_ID["starter"])["limits"]["inspected_requests"]
+        used = (await db.execute(select(func.count(m.Inspection.id)).where(
+            m.Inspection.org_id == org.id,
+            m.Inspection.simulation.is_(False),
+            m.Inspection.created_at >= services.month_start()))).scalar() or 0
+        quota_scope = "plan"
+    if used >= quota:
+        return JSONResponse(
+            status_code=402,
+            content={"detail": f"Monthly inspected-request quota exceeded "
+                               f"({used}/{quota}, {quota_scope} quota); upgrade "
+                               f"the plan or wait for the next month",
+                     "code": "quota_exceeded", "used": used, "quota": quota})
     row.last_used_at = datetime.now(timezone.utc)
     await db.commit()
-    inspection = await run_inspection(db, org.id, body, simulation=False)
-    return inspection_json(inspection)
+    inspection = await run_inspection(db, org.id, body, simulation=False,
+                                      api_key_id=row.id)
+    return JSONResponse(
+        content=inspection_json(inspection),
+        headers={"X-RateLimit-Limit": str(limit),
+                 "X-RateLimit-Remaining": str(remaining)})
 
 
 @app.post("/api/v1/guard/simulate")
@@ -621,6 +680,97 @@ async def get_inspection(inspection_id: str, p: Principal = Depends(principal),
     return inspection_json(row)
 
 
+
+# ----------------------------------------------------------- alert webhook ---
+def _mask_webhook_url(url: str) -> str:
+    """Masked form for API responses: scheme + host only, path/query hidden
+    (webhook URLs often carry a secret token in the path)."""
+    if not url:
+        return ""
+    from urllib.parse import urlparse
+    parsed = urlparse(url)
+    if not parsed.hostname:
+        return "***"
+    return f"{parsed.scheme}://{parsed.hostname}/***"
+
+
+def alert_webhook_json(org: m.Org) -> dict:
+    return {"configured": bool(org.alert_webhook_url),
+            "url_masked": _mask_webhook_url(org.alert_webhook_url),
+            "secret_set": bool(org.alert_webhook_secret),
+            "events": ["guard.inspection"],
+            "actions": ["BLOCK", "QUARANTINE"],
+            "signature_header": "X-AegisTrace-Signature",
+            "signature_scheme": "sha256=HMAC_SHA256(secret, timestamp + '.' + body)"}
+
+
+@app.get("/api/v1/alert-webhook")
+async def get_alert_webhook(p: Principal = Depends(principal)):
+    return alert_webhook_json(p.org)
+
+
+class AlertWebhookIn(Strict):
+    url: str = Field(default="", max_length=500)
+    # Optional: omit to keep the existing secret, or to have one generated
+    # (returned once as secret_once). Empty url clears url + secret.
+    secret: str | None = Field(default=None, min_length=16, max_length=256)
+
+
+@app.put("/api/v1/alert-webhook")
+async def put_alert_webhook(body: AlertWebhookIn,
+                            p: Principal = Depends(principal),
+                            db: AsyncSession = Depends(get_db)):
+    p.require("secops_lead")
+    org = await db.get(m.Org, p.org.id)
+    secret_once = None
+    if not body.url.strip():
+        org.alert_webhook_url = ""
+        org.alert_webhook_secret = ""
+    else:
+        validate_url(body.url.strip(), resolve=False)  # SSRF guard, re-checked on send
+        org.alert_webhook_url = body.url.strip()
+        if body.secret:
+            org.alert_webhook_secret = body.secret
+        elif not org.alert_webhook_secret:
+            org.alert_webhook_secret = "whsec_" + secrets.token_urlsafe(32)
+            secret_once = org.alert_webhook_secret
+    await services.audit(db, p.org.id, p.actor, "alert_webhook.update",
+                         {"configured": bool(org.alert_webhook_url)})
+    await db.commit()
+    await db.refresh(org)
+    out = alert_webhook_json(org)
+    if secret_once:
+        out["secret_once"] = secret_once
+    return out
+
+
+@app.delete("/api/v1/alert-webhook")
+async def delete_alert_webhook(p: Principal = Depends(principal),
+                               db: AsyncSession = Depends(get_db)):
+    p.require("secops_lead")
+    org = await db.get(m.Org, p.org.id)
+    org.alert_webhook_url = ""
+    org.alert_webhook_secret = ""
+    await services.audit(db, p.org.id, p.actor, "alert_webhook.delete", {})
+    await db.commit()
+    return alert_webhook_json(org)
+
+
+@app.get("/api/v1/alert-webhook/attempts")
+async def list_alert_webhook_attempts(limit: int = 50,
+                                      p: Principal = Depends(principal),
+                                      db: AsyncSession = Depends(get_db)):
+    rows = (await db.execute(select(m.AlertWebhookAttempt).where(
+        m.AlertWebhookAttempt.org_id == p.org.id)
+        .order_by(m.AlertWebhookAttempt.created_at.desc(),
+                  m.AlertWebhookAttempt.id.desc())
+        .limit(max(1, min(limit, 200))))).scalars().all()
+    return {"items": [{"id": r.id, "inspection_id": r.inspection_id,
+                       "event": r.event, "action": r.action, "status": r.status,
+                       "http_status": r.http_status, "detail": r.detail,
+                       "created_at": iso(r.created_at)} for r in rows]}
+
+
 # ---------------------------------------------------------------- api keys ---
 ALLOWED_SCOPES = {"guard:inspect", "inspections:read", "nhis:read"}
 
@@ -628,7 +778,10 @@ ALLOWED_SCOPES = {"guard:inspect", "inspections:read", "nhis:read"}
 def api_key_json(row: m.ApiKey) -> dict:
     return {"id": row.id, "name": row.name, "prefix": row.prefix,
             "scopes": row.scopes or [], "created_at": iso(row.created_at),
-            "last_used_at": iso(row.last_used_at), "revoked": bool(row.revoked)}
+            "last_used_at": iso(row.last_used_at), "revoked": bool(row.revoked),
+            "rate_limit_per_minute": (row.rate_limit_per_minute
+                                      or settings.api_key_rate_limit_per_minute),
+            "monthly_quota": row.monthly_quota}
 
 
 @app.get("/api/v1/api-keys")
@@ -642,6 +795,10 @@ async def list_api_keys(p: Principal = Depends(principal),
 class ApiKeyIn(Strict):
     name: str = Field(min_length=1, max_length=200)
     scopes: list[str] = Field(default_factory=lambda: ["guard:inspect"], max_length=10)
+    # Optional per-key limits; null = deployment default rate limit /
+    # org plan monthly quota.
+    rate_limit_per_minute: int | None = Field(default=None, ge=1, le=100000)
+    monthly_quota: int | None = Field(default=None, ge=1, le=100000000)
 
 
 @app.post("/api/v1/api-keys", status_code=201)
@@ -654,7 +811,9 @@ async def create_api_key(body: ApiKeyIn, p: Principal = Depends(principal),
         raise HTTPException(422, f"Unknown scope(s): {', '.join(unknown)}")
     plain, prefix, key_hash = new_api_key()
     row = m.ApiKey(org_id=p.org.id, name=body.name, prefix=prefix,
-                   key_hash=key_hash, scopes=scopes)
+                   key_hash=key_hash, scopes=scopes,
+                   rate_limit_per_minute=body.rate_limit_per_minute,
+                   monthly_quota=body.monthly_quota)
     db.add(row)
     await services.audit(db, p.org.id, p.actor, "api_key.create",
                          {"name": body.name, "prefix": prefix, "scopes": scopes})
@@ -672,6 +831,7 @@ async def revoke_api_key(key_id: str, p: Principal = Depends(principal),
     if row is None:
         raise HTTPException(404, "API key not found")
     row.revoked = True
+    ratelimit.reset(row.id)
     await services.audit(db, p.org.id, p.actor, "api_key.revoke", {"prefix": row.prefix})
     await db.commit()
     return {"ok": True, "revoked": True}
@@ -687,6 +847,7 @@ class NhiIn(Strict):
     owner: str = Field(default="", max_length=200)
     scopes: list[str] = Field(default_factory=list, max_length=50)
     last_rotated_at: datetime | None = None
+    rotation_interval_days: int = Field(default=90, ge=1, le=3650)
     last_used_at: datetime | None = None
     expires_at: datetime | None = None
     exposed: bool = False
@@ -701,6 +862,7 @@ class NhiPatchIn(Strict):
     owner: str | None = Field(default=None, max_length=200)
     scopes: list[str] | None = None
     last_rotated_at: datetime | None = None
+    rotation_interval_days: int | None = Field(default=None, ge=1, le=3650)
     last_used_at: datetime | None = None
     expires_at: datetime | None = None
     exposed: bool | None = None
@@ -730,7 +892,9 @@ async def list_nhis(p: Principal = Depends(principal),
     rows = (await db.execute(select(m.Nhi).where(m.Nhi.org_id == p.org.id)
                              .order_by(m.Nhi.created_at))).scalars().all()
     items = sorted((nhi_json(r) for r in rows), key=lambda x: -x["risk_score"])
-    return {"items": items}
+    return {"items": items,
+            "summary": {"total": len(rows),
+                        "rotation": services.rotation_summary(list(rows))}}
 
 
 @app.post("/api/v1/nhis", status_code=201)
@@ -740,6 +904,8 @@ async def create_nhi(body: NhiIn, p: Principal = Depends(principal),
     row = m.Nhi(org_id=p.org.id, **body.model_dump())
     db.add(row)
     await services.audit(db, p.org.id, p.actor, "nhi.create", {"name": body.name})
+    await db.flush()
+    await services.record_nhi_snapshot(db, p.org.id, "nhi_mutation")
     await db.commit()
     await db.refresh(row)
     return nhi_json(row)
@@ -777,6 +943,36 @@ async def nhi_graph(p: Principal = Depends(principal),
     return {"nodes": nodes, "edges": edges}
 
 
+def nhi_snapshot_json(row: m.NhiRiskSnapshot) -> dict:
+    return {"date": row.snapshot_date.isoformat(), "avg_risk": row.avg_risk,
+            "max_risk": row.max_risk, "total_nhis": row.total_nhis,
+            "severity_counts": row.severity_counts or {},
+            "rotation_counts": row.rotation_counts or {},
+            "source": row.source}
+
+
+@app.get("/api/v1/nhis/risk-trend")
+@app.get("/api/v1/nhis/trend")
+async def nhi_risk_trend(days: int = 30, p: Principal = Depends(principal),
+                         db: AsyncSession = Depends(get_db)):
+    days = max(1, min(days, 365))
+    since = (datetime.now(timezone.utc) - timedelta(days=days - 1)).date()
+    rows = (await db.execute(select(m.NhiRiskSnapshot).where(
+        m.NhiRiskSnapshot.org_id == p.org.id,
+        m.NhiRiskSnapshot.snapshot_date >= since)
+        .order_by(m.NhiRiskSnapshot.snapshot_date))).scalars().all()
+    nhis = (await db.execute(select(m.Nhi).where(
+        m.Nhi.org_id == p.org.id))).scalars().all()
+    return {"items": [nhi_snapshot_json(r) for r in rows],
+            "rotation_summary": services.rotation_summary(list(nhis))}
+
+
+@app.get("/api/v1/nhis/{nhi_id}")
+async def get_nhi(nhi_id: str, p: Principal = Depends(principal),
+                  db: AsyncSession = Depends(get_db)):
+    return nhi_json(await _get_nhi(db, p.org.id, nhi_id))
+
+
 @app.patch("/api/v1/nhis/{nhi_id}")
 async def patch_nhi(nhi_id: str, body: NhiPatchIn, p: Principal = Depends(principal),
                     db: AsyncSession = Depends(get_db)):
@@ -785,6 +981,8 @@ async def patch_nhi(nhi_id: str, body: NhiPatchIn, p: Principal = Depends(princi
     for field, value in body.model_dump(exclude_unset=True).items():
         setattr(row, field, value)
     await services.audit(db, p.org.id, p.actor, "nhi.update", {"nhi_id": nhi_id})
+    await db.flush()
+    await services.record_nhi_snapshot(db, p.org.id, "nhi_mutation")
     await db.commit()
     await db.refresh(row)
     return nhi_json(row)
@@ -797,6 +995,8 @@ async def delete_nhi(nhi_id: str, p: Principal = Depends(principal),
     row = await _get_nhi(db, p.org.id, nhi_id)
     await db.delete(row)
     await services.audit(db, p.org.id, p.actor, "nhi.delete", {"nhi_id": nhi_id})
+    await db.flush()
+    await services.record_nhi_snapshot(db, p.org.id, "nhi_mutation")
     await db.commit()
     return {"ok": True}
 
@@ -1015,6 +1215,9 @@ async def decide_approval(approval_id: str, body: DecideIn,
             row.detail = detail
     await services.audit(db, p.org.id, p.actor, f"approval.{row.status}",
                          {"approval_id": row.id, "kind": row.kind})
+    if row.kind == "nhi_revocation":
+        await db.flush()
+        await services.record_nhi_snapshot(db, p.org.id, "nhi_mutation")
     await db.commit()
     await db.refresh(row)
     return approval_json(row)
@@ -1076,6 +1279,15 @@ async def overview(p: Principal = Depends(principal),
         m.ToolPolicy.org_id == p.org.id,
         m.ToolPolicy.enabled.is_(True)))).scalar() or 0
     latencies = [r.latency_ms for r in last_day]
+    # Daily NHI risk snapshot (upserted: at most one row per org per day).
+    await services.record_nhi_snapshot(db, p.org.id, "overview")
+    await db.commit()
+    trend_since = (datetime.now(timezone.utc) - timedelta(days=13)).date()
+    trend = (await db.execute(select(m.NhiRiskSnapshot).where(
+        m.NhiRiskSnapshot.org_id == p.org.id,
+        m.NhiRiskSnapshot.snapshot_date >= trend_since)
+        .order_by(m.NhiRiskSnapshot.snapshot_date))).scalars().all()
+    rotation = services.rotation_summary(list(nhis))
     return {
         "org": org_json(p.org), "plan": p.org.plan,
         "counts": {"inspections_24h": len(last_day), "blocked": action_mix["BLOCK"],
@@ -1083,7 +1295,12 @@ async def overview(p: Principal = Depends(principal),
                    "quarantined": action_mix["QUARANTINE"],
                    "allowed": action_mix["ALLOW"], "nhis": len(nhis),
                    "nhi_critical": nhi_critical, "pending_approvals": pending,
-                   "tool_policies": tool_policies},
+                   "tool_policies": tool_policies,
+                   "nhi_rotation_overdue": rotation["overdue"],
+                   "nhi_rotation_due_soon": rotation["due_soon"],
+                   "nhi_never_rotated": rotation["never_rotated"]},
+        "nhi_rotation": rotation,
+        "nhi_risk_trend": [nhi_snapshot_json(r) for r in trend],
         "action_mix": action_mix,
         "latency": {"p50_ms": _percentile(latencies, 50),
                     "p95_ms": _percentile(latencies, 95)},

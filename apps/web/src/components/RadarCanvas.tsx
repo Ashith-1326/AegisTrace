@@ -117,7 +117,7 @@ export default function RadarCanvas({ mini = false, mix }: { mini?: boolean; mix
         ctx.shadowBlur = 0; ctx.globalAlpha = 1;
       }
       // source / endpoint nodes
-      ctx.font = "9px ui-monospace, monospace"; ctx.fillStyle = "#7D8B9F";
+      ctx.font = "9px ui-monospace, monospace"; ctx.fillStyle = "#93A5BB";
       for (let i = 0; i < 4; i++) {
         const y = H * (0.18 + i * 0.21);
         ctx.strokeStyle = "#2A3446"; ctx.strokeRect(srcX - 5, y - 5, 10, 10);

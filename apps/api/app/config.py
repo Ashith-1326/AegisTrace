@@ -66,8 +66,16 @@ class Settings:
                                          env.get("SUPPLIER_STATE_CODE", "KA")).upper()
         self.seller_gstin = env.get("SELLER_GSTIN", env.get("SUPPLIER_GSTIN", ""))
         self.seed_demo = env.get("SEED_DEMO", "true").lower() in ("1", "true", "yes")
-        # Outbound revocation webhooks; tests set this to "disabled".
+        # Outbound revocation/alert webhooks; tests set this to "disabled".
         self.webhook_delivery = env.get("WEBHOOK_DELIVERY", "enabled").lower()
+        # Default per-API-key inspect rate limit (sliding 60s window,
+        # in-memory, single-instance). Per-key override: ApiKey.rate_limit_per_minute.
+        self.api_key_rate_limit_per_minute = min(
+            100000, max(1, int(env.get("API_KEY_RATE_LIMIT_PER_MINUTE", "60") or "60")))
+        # Bounded alert-webhook delivery timeout (seconds); failures are
+        # recorded and never fail the inspect response.
+        self.alert_webhook_timeout_seconds = min(
+            30.0, max(0.5, float(env.get("ALERT_WEBHOOK_TIMEOUT_SECONDS", "3") or "3")))
         self.version = "1.0.0"
 
     @property

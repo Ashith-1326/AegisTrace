@@ -18,7 +18,7 @@ export function MotionToggle({ compact = false }: { compact?: boolean }) {
           className="mono px-2 py-1 text-[10px] uppercase tracking-[.14em] border cursor-pointer"
           style={mode === m
             ? { borderColor: "#00F0FF", color: "#00F0FF", background: "rgba(0,240,255,.08)" }
-            : { borderColor: "#161C26", color: "#7D8B9F", background: "transparent" }}>
+            : { borderColor: "#161C26", color: "#93A5BB", background: "transparent" }}>
           {m}
         </button>
       ))}

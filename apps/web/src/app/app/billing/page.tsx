@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { ApiError, api, errMsg, post } from "@/lib/api";
-import { canMutate, dt, inr, n, pick, s } from "@/lib/format";
+import { dt, inr, n, pick, roleAtLeast, s } from "@/lib/format";
 import { asArray, asRec, type Rec } from "@/lib/types";
 import { useLoad } from "@/lib/useLoad";
 import { Empty, ErrorBanner, Meter, PageHead, Panel, Skeleton, Stamp } from "@/components/ui";
@@ -10,9 +10,9 @@ import { useSession } from "@/components/Shell";
 declare global { interface Window { Razorpay?: new (opts: Rec) => { open: () => void } } }
 
 const FALLBACK_PLANS: Rec[] = [
-  { id: "sentinel", name: "Sentinel", price_inr: 4999 },
-  { id: "aegis", name: "Aegis", price_inr: 19999 },
-  { id: "citadel", name: "Citadel", price_inr: 79999 },
+  { id: "starter", name: "Starter", price_inr: 4999 },
+  { id: "growth", name: "Growth", price_inr: 19999 },
+  { id: "enterprise", name: "Enterprise", price_inr: 79999 },
 ];
 
 function loadRazorpay(): Promise<boolean> {
@@ -26,14 +26,14 @@ function loadRazorpay(): Promise<boolean> {
 }
 
 export default function Billing() {
-  const { role, plan: currentPlan } = useSession(); const mutate = canMutate(role);
+  const { role, plan: currentPlan } = useSession(); const isOwner = roleAtLeast(role, "owner");
   const billing = useLoad(() => api<Rec>("/billing"));
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const d = asRec(billing.data);
   const plans = asArray(d.plans).length ? asArray(d.plans) : FALLBACK_PLANS;
-  const usage = asRec(d.usage); const limits = asRec(d.limits);
+  const usage = asRec(d.usage);
   const invoices = asArray(d.invoices);
   const planNow = s(pick(d, "plan", "current_plan"), currentPlan).toLowerCase();
 
@@ -94,32 +94,34 @@ export default function Billing() {
                 style={{ background: "#39FF14", color: "#07090D" }}>Current station</span>}
               <div className="micro">TR / {id.toUpperCase()}</div>
               <h3 className="text-xl font-black uppercase mt-1">{s(pick(p, "name"))}</h3>
-              <div className="mono text-4xl font-bold mt-3">{inr(price)}<span className="text-sm" style={{ color: "#7D8B9F" }}>/mo</span></div>
+              <div className="mono text-4xl font-bold mt-3">{inr(price)}<span className="text-sm" style={{ color: "#93A5BB" }}>/mo</span></div>
               <div className="micro mt-1">excl. GST · +18% GST on invoice</div>
               {!!pick(p, "description") && <p className="text-sm mt-3" style={{ color: "#B9C6D6" }}>{s(pick(p, "description"))}</p>}
               <div className="space-y-2 mt-5">
-                <button className="btn w-full" disabled={!mutate || active || busy !== null}
+                <button className="btn w-full" disabled={!isOwner || active || busy !== null}
                   onClick={() => checkout(p, "razorpay")}>
                   {active ? "Active" : busy === id + "razorpay" ? "Opening…" : "Pay via UPI / Razorpay"}</button>
-                <button className="btn btn-ghost w-full" disabled={!mutate || active || busy !== null}
+                <button className="btn btn-ghost w-full" disabled={!isOwner || active || busy !== null}
                   onClick={() => checkout(p, "stripe")}>Card via Stripe (secondary)</button>
               </div>
             </article>
           );
         })}
       </div>
-      {!mutate && role && <p className="micro mt-3" style={{ color: "#FFB020" }}>Read-only role ({role}) — checkout disabled</p>}
+      {!isOwner && role && <p className="micro mt-3" style={{ color: "#FFB020" }}>Checkout needs the owner role (you are {role}).</p>}
 
       <div className="grid lg:grid-cols-5 gap-4 mt-4">
         <Panel title="Usage vs limits" coord="USE.01" className="lg:col-span-2">
           {billing.loading ? <Skeleton /> : (
             <div className="space-y-4">
-              {([["Guard inspections", "inspections"], ["NHIs", "nhis"], ["API keys", "api_keys"], ["Seats", "members"]] as const)
-                .filter(([, k]) => usage[k] !== undefined || limits[k] !== undefined)
-                .map(([label, k]) => <Meter key={k} label={label} used={usage[k]} limit={limits[k]} />)}
+              {([["Inspected requests (month)", "inspected_requests"], ["Protected NHIs", "protected_nhis"], ["Seats", "seats"]] as const)
+                .map(([label, k]) => {
+                  const current = plans.find((pl) => s(pl.id, "") === planNow);
+                  return <Meter key={k} label={label} used={usage[k]} limit={asRec(current?.limits)[k]} />;
+                })}
               {!Object.keys(usage).length && <Empty msg="No usage recorded this cycle yet." />}
               {!!pick(d, "period_end", "renews_at") &&
-                <p className="mono text-xs" style={{ color: "#7D8B9F" }}>Cycle ends {dt(pick(d, "period_end", "renews_at"))}</p>}
+                <p className="mono text-xs" style={{ color: "#93A5BB" }}>Cycle ends {dt(pick(d, "period_end", "renews_at"))}</p>}
             </div>)}
         </Panel>
         <Panel title="Invoices (GST)" coord="INV.01" className="lg:col-span-3">
@@ -128,7 +130,7 @@ export default function Billing() {
             <div className="overflow-x-auto"><table>
               <thead><tr><th>Invoice</th><th>Date</th><th>Plan</th><th>Base</th><th>GST</th><th>Total</th><th>Status</th></tr></thead>
               <tbody>{invoices.map((inv, i) => {
-                const base = n(pick(inv, "subtotal_inr", "base_inr", "amount_excl_gst", "subtotal"));
+                const base = n(pick(inv, "amount_inr", "subtotal_inr"));
                 const gst = n(pick(inv, "gst_inr", "tax_inr", "gst", "tax"), base * 0.18);
                 const total = n(pick(inv, "total_inr", "total", "amount_inr"), base + gst);
                 const cgst = pick(inv, "cgst_inr", "cgst"), sgst = pick(inv, "sgst_inr", "sgst"), igst = pick(inv, "igst_inr", "igst");
@@ -138,7 +140,7 @@ export default function Billing() {
                   <td className="mono text-xs">{s(pick(inv, "plan"))}</td>
                   <td className="mono">{inr(base)}</td>
                   <td className="mono text-xs">{inr(gst)}
-                    <div style={{ color: "#7D8B9F" }}>
+                    <div style={{ color: "#93A5BB" }}>
                       {igst !== undefined ? `IGST ${inr(igst)}` : cgst !== undefined ? `CGST ${inr(cgst)} + SGST ${inr(sgst)}` : "18%"}
                     </div></td>
                   <td className="mono font-bold">{inr(total)}</td>

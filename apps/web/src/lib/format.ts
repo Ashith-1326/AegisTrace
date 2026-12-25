@@ -23,19 +23,29 @@ export const trunc = (v: unknown, len = 12): string => {
 export type ActionKind = "allow" | "redact" | "block" | "verified" | "policy" | "drift" | "neutral";
 export function actionKind(v: unknown): ActionKind {
   const t = String(v ?? "").toLowerCase();
-  if (/(allow|pass|approve|active|ok|success)/.test(t)) return "allow";
+  if (/(quarantine|due_soon|overdue|never_rotated)/.test(t)) return "drift";
+  if (/(allow|pass|approve|active|delivered|success|^ok$)/.test(t)) return "allow";
   if (/(redact|mask|sanit)/.test(t)) return "redact";
-  if (/(block|deny|reject|revoke|critical|fail)/.test(t)) return "block";
+  if (/(block|deny|reject|revoke|critical|fail|error)/.test(t)) return "block";
   if (/(verif|valid|signed)/.test(t)) return "verified";
   if (/(polic|pending|review)/.test(t)) return "policy";
-  if (/(drift|warn|stale|rotat|expir|high|medium)/.test(t)) return "drift";
+  if (/(drift|warn|stale|rotat|expir|high|medium|disabled)/.test(t)) return "drift";
   return "neutral";
 }
 export const KIND_COLOR: Record<ActionKind, string> = {
   allow: "#00F0FF", redact: "#FFB020", block: "#FF2A5F",
-  verified: "#39FF14", policy: "#8B5CF6", drift: "#FFB020", neutral: "#7D8B9F",
+  verified: "#39FF14", policy: "#A78BFA", drift: "#FFB020", neutral: "#93A5BB",
 };
 export const riskColor = (score: number): string =>
-  score >= 80 ? "#FF2A5F" : score >= 50 ? "#FFB020" : score >= 25 ? "#8B5CF6" : "#00F0FF";
+  score >= 80 ? "#FF2A5F" : score >= 50 ? "#FFB020" : score >= 25 ? "#A78BFA" : "#00F0FF";
 export const canMutate = (role: string): boolean =>
   !/(viewer|auditor|readonly|read_only)/i.test(role);
+
+// Mirrors backend ROLE_RANK (apps/api/app/models.py): endpoints gate on
+// security_engineer (simulate/keys/NHI create), secops_lead (policy,
+// alert webhook, revocation) and owner (org profile).
+export const ROLE_RANK: Record<string, number> = {
+  viewer: 0, auditor: 1, security_engineer: 2, secops_lead: 3, owner: 4,
+};
+export const roleAtLeast = (role: string, min: string): boolean =>
+  (ROLE_RANK[role] ?? -1) >= (ROLE_RANK[min] ?? 99);

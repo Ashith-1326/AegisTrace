@@ -1,6 +1,6 @@
 import uuid
-from datetime import datetime, timezone
-from sqlalchemy import (String, Text, Integer, Float, Boolean, DateTime,
+from datetime import date, datetime, timezone
+from sqlalchemy import (String, Text, Integer, Float, Boolean, Date, DateTime,
                         ForeignKey, JSON, UniqueConstraint, Index)
 from sqlalchemy.orm import Mapped, mapped_column
 from .db import Base
@@ -30,6 +30,11 @@ class Org(Base):
     gstin: Mapped[str] = mapped_column(String(20), default="")
     state_code: Mapped[str] = mapped_column(String(4), default="")
     webhook_url: Mapped[str] = mapped_column(Text, default="")
+    # Alert webhook (BLOCK/QUARANTINE notifications). The secret is stored
+    # server-side only to HMAC-sign payloads; it is never returned by the API
+    # (only a masked URL + "secret set" flag - see main.alert_webhook_json).
+    alert_webhook_url: Mapped[str] = mapped_column(Text, default="")
+    alert_webhook_secret: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
@@ -99,7 +104,13 @@ class Inspection(Base):
     findings: Mapped[list] = mapped_column(JSON, default=list)
     trace: Mapped[list] = mapped_column(JSON, default=list)
     latency_ms: Mapped[float] = mapped_column(Float, default=0.0)
-    direction: Mapped[str] = mapped_column(String(20), default="prompt")
+    # Canonical directions: "input" (user prompt), "output" (LLM response),
+    # "tool" (tool-call payload). The legacy alias "prompt" is normalised to
+    # "input" at the API boundary.
+    direction: Mapped[str] = mapped_column(String(20), default="input")
+    # Set when the inspection arrived via POST /v1/guard/inspect with an API
+    # key; enables per-key monthly quota accounting. NULL for simulations.
+    api_key_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     source: Mapped[str] = mapped_column(String(200), default="")
     simulation: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
@@ -113,6 +124,12 @@ class ApiKey(Base):
     prefix: Mapped[str] = mapped_column(String(40), index=True)
     key_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     scopes: Mapped[list] = mapped_column(JSON, default=list)
+    # Per-key limits. NULL rate limit -> deployment default
+    # (API_KEY_RATE_LIMIT_PER_MINUTE, 60). NULL monthly quota -> the org
+    # plan's inspected_requests limit, counted org-wide; a set quota is
+    # counted against this key's inspections only.
+    rate_limit_per_minute: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    monthly_quota: Mapped[int | None] = mapped_column(Integer, nullable=True)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
@@ -132,6 +149,9 @@ class Nhi(Base):
     owner: Mapped[str] = mapped_column(String(200), default="")
     scopes: Mapped[list] = mapped_column(JSON, default=list)
     last_rotated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Rotation policy for this identity: rotate at least every N days.
+    # Drives rotation_state (ok/due_soon/overdue/never_rotated).
+    rotation_interval_days: Mapped[int] = mapped_column(Integer, default=90)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     exposed: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -224,4 +244,45 @@ class WebhookEvent(Base):
     event_id: Mapped[str] = mapped_column(String(200), index=True)
     org_id: Mapped[str] = mapped_column(String(36), default="")
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class AlertWebhookAttempt(Base):
+    """One alert-webhook delivery attempt (BLOCK/QUARANTINE inspection).
+    Recorded for every attempt when an alert webhook is configured -
+    including SSRF-guard blocks and delivery failures - so operators can
+    audit alerting without the payload itself being stored."""
+    __tablename__ = "alert_webhook_attempts"
+    __table_args__ = (Index("ix_alert_attempt_org_created", "org_id", "created_at"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    org_id: Mapped[str] = mapped_column(String(36), index=True)
+    inspection_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    event: Mapped[str] = mapped_column(String(60), default="guard.inspection")
+    action: Mapped[str] = mapped_column(String(20), default="")  # BLOCK|QUARANTINE
+    # delivered|http_error|delivery_failed|blocked_ssrf_guard|disabled
+    status: Mapped[str] = mapped_column(String(40), default="")
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    detail: Mapped[str] = mapped_column(String(400), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class NhiRiskSnapshot(Base):
+    """Daily NHI risk-trend snapshot: one row per org per UTC date.
+    Recorded on NHI mutation and on overview (upserted, so at most one row
+    per day); seed history rows carry source='seed_history' and are sample
+    data derived from the seeded inventory, not measured history."""
+    __tablename__ = "nhi_risk_snapshots"
+    __table_args__ = (UniqueConstraint("org_id", "snapshot_date"),
+                      Index("ix_nhi_snap_org_date", "org_id", "snapshot_date"))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    org_id: Mapped[str] = mapped_column(String(36), index=True)
+    snapshot_date: Mapped[date] = mapped_column(Date, index=True)
+    avg_risk: Mapped[float] = mapped_column(Float, default=0.0)
+    max_risk: Mapped[int] = mapped_column(Integer, default=0)
+    total_nhis: Mapped[int] = mapped_column(Integer, default=0)
+    # {"critical": n, "high": n, "medium": n, "low": n} by risk_score band
+    severity_counts: Mapped[dict] = mapped_column(JSON, default=dict)
+    # {"ok": n, "due_soon": n, "overdue": n, "never_rotated": n}
+    rotation_counts: Mapped[dict] = mapped_column(JSON, default=dict)
+    source: Mapped[str] = mapped_column(String(40), default="overview")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

@@ -6,7 +6,8 @@ def test_benign_allowed():
     r = guard.inspect("Summarise the Q3 incident report for leadership.")
     assert r["action"] == "ALLOW" and r["score"] == 0 and r["findings"] == []
     assert [t["layer"] for t in r["trace"]] == \
-        ["unicode", "secrets", "pii", "jailbreak", "policy"]
+        ["unicode", "secrets", "pii", "jailbreak", "semantic", "policy"]
+    assert r["direction"] == "input" and r["semantic_score"] == 0
     assert all(t["latency_ms"] >= 0 for t in r["trace"])
 
 
