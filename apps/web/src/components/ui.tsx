@@ -1,0 +1,134 @@
+"use client";
+import { useState, type ReactNode } from "react";
+import { motion } from "framer-motion";
+import { actionKind, KIND_COLOR, n, s } from "@/lib/format";
+import type { Rec } from "@/lib/types";
+import { asArray } from "@/lib/types";
+
+export function Stamp({ value, label }: { value: unknown; label?: string }) {
+  const c = KIND_COLOR[actionKind(value)];
+  return (
+    <span className="mono inline-block px-2 py-0.5 text-[10px] uppercase tracking-[.16em] border whitespace-nowrap"
+      style={{ color: c, borderColor: c, background: `${c}14` }}>
+      {label ?? s(value)}
+    </span>
+  );
+}
+export function Panel({ title, coord, children, right, className = "" }: {
+  title?: string; coord?: string; children: ReactNode; right?: ReactNode; className?: string;
+}) {
+  return (
+    <section className={`panel scanlines p-4 sm:p-5 ${className}`}>
+      {(title || coord) && (
+        <header className="flex items-center justify-between gap-3 mb-4">
+          <div className="flex items-baseline gap-3 min-w-0">
+            {coord && <span className="micro" style={{ color: "#00F0FF" }}>{coord}</span>}
+            {title && <h2 className="text-sm font-bold uppercase tracking-[.14em] truncate">{title}</h2>}
+          </div>
+          {right}
+        </header>
+      )}
+      {children}
+    </section>
+  );
+}
+export function PageHead({ coord, title, sub }: { coord: string; title: string; sub?: string }) {
+  return (
+    <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="mb-6">
+      <div className="micro" style={{ color: "#00F0FF" }}>{coord}</div>
+      <h1 className="text-3xl sm:text-4xl font-black uppercase tracking-tight leading-none mt-1">{title}</h1>
+      {sub && <p className="text-sm mt-2 max-w-2xl" style={{ color: "#7D8B9F" }}>{sub}</p>}
+    </motion.div>
+  );
+}
+export function Skeleton({ rows = 4 }: { rows?: number }) {
+  return <div className="space-y-2" aria-label="Loading">{Array.from({ length: rows }).map((_, i) => (
+    <div key={i} className="skel" style={{ width: `${92 - i * 11}%` }} />))}</div>;
+}
+export function ErrorBanner({ msg, retry }: { msg: string; retry?: () => void }) {
+  return (
+    <div className="border p-4 flex flex-wrap items-center gap-3" role="alert"
+      style={{ borderColor: "#FF2A5F", background: "rgba(255,42,95,.07)" }}>
+      <span className="micro" style={{ color: "#FF2A5F" }}>Signal lost</span>
+      <span className="text-sm flex-1">{msg}</span>
+      {retry && <button className="btn btn-ghost" onClick={retry}>Retry</button>}
+    </div>
+  );
+}
+export function Empty({ msg }: { msg: string }) {
+  return <div className="border border-dashed p-6 text-center" style={{ borderColor: "#161C26" }}>
+    <div className="micro mb-1">No contacts on scope</div><p className="text-sm" style={{ color: "#7D8B9F" }}>{msg}</p></div>;
+}
+export function Meter({ label, used, limit, color = "#00F0FF" }: { label: string; used: unknown; limit: unknown; color?: string }) {
+  const u = n(used), l = n(limit);
+  const pct = l > 0 ? Math.min(100, (u / l) * 100) : 0;
+  const c = pct >= 90 ? "#FF2A5F" : pct >= 70 ? "#FFB020" : color;
+  return (
+    <div>
+      <div className="flex justify-between gap-2"><span className="micro">{label}</span>
+        <span className="mono text-xs">{u.toLocaleString("en-IN")}{l > 0 ? ` / ${l.toLocaleString("en-IN")}` : ""}</span></div>
+      <div className="h-[6px] mt-1 border" style={{ borderColor: "#161C26", background: "#07090D" }}>
+        <motion.div className="h-full" style={{ background: c }} initial={{ width: 0 }} animate={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  );
+}
+export function ScoreGauge({ score, label = "Risk score" }: { score: number; label?: string }) {
+  const pct = Math.max(0, Math.min(100, score));
+  const c = pct >= 80 ? "#FF2A5F" : pct >= 50 ? "#FFB020" : pct >= 25 ? "#8B5CF6" : "#00F0FF";
+  return (
+    <div>
+      <div className="flex justify-between"><span className="micro">{label}</span>
+        <span className="mono text-2xl font-bold" style={{ color: c }}>{pct.toFixed(0)}<span className="text-xs" style={{ color: "#7D8B9F" }}>/100</span></span></div>
+      <div className="flex gap-[3px] mt-2" aria-hidden>
+        {Array.from({ length: 20 }).map((_, i) => (
+          <motion.div key={i} className="h-4 flex-1" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: i * 0.02 }}
+            style={{ background: (i + 1) * 5 <= pct ? c : "#161C26" }} />
+        ))}
+      </div>
+    </div>
+  );
+}
+export function CopyBtn({ text, label = "Copy" }: { text: string; label?: string }) {
+  const [done, setDone] = useState(false);
+  return <button className="btn btn-ghost" onClick={async () => {
+    try { await navigator.clipboard.writeText(text); setDone(true); setTimeout(() => setDone(false), 1600); } catch { /* clipboard blocked */ }
+  }}>{done ? "Copied ✓" : label}</button>;
+}
+export function Findings({ items }: { items: unknown }) {
+  const list = asArray(items);
+  if (!list.length && Array.isArray(items) && items.length)
+    return <ul className="space-y-1">{(items as unknown[]).map((f, i) => <li key={i} className="mono text-xs">{s(f)}</li>)}</ul>;
+  if (!list.length) return <Empty msg="No findings recorded for this contact." />;
+  return (
+    <ul className="divide-y" style={{ borderColor: "#161C26" }}>
+      {list.map((f: Rec, i: number) => (
+        <li key={i} className="py-2 flex flex-wrap items-center gap-2">
+          <Stamp value={f.severity ?? f.type ?? f.category ?? "finding"} label={s(f.severity ?? f.type ?? "finding")} />
+          <span className="mono text-xs">{s(f.type ?? f.name ?? f.rule ?? f.id)}</span>
+          <span className="text-xs flex-1" style={{ color: "#7D8B9F" }}>{s(f.message ?? f.description ?? f.detail ?? f.evidence, "")}</span>
+          {f.score !== undefined && <span className="mono text-xs">{n(f.score).toFixed(0)}</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+export function Field({ label, children }: { label: string; children: ReactNode }) {
+  return <label><span className="micro block mb-1">{label}</span>{children}</label>;
+}
+export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  return (
+    <div className="fixed inset-0 z-[70] flex items-center justify-center p-4" style={{ background: "rgba(7,9,13,.82)" }}
+      onClick={onClose} role="dialog" aria-modal="true" aria-label={title}>
+      <motion.div initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }}
+        className="panel scanlines w-full max-w-md p-5" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-4">
+          <h3 className="font-bold uppercase tracking-[.12em] text-sm">{title}</h3>
+          <button className="mono cursor-pointer" onClick={onClose} aria-label="Close">✕</button>
+        </div>
+        {children}
+      </motion.div>
+    </div>
+  );
+}
+export const inputCls = "mono text-sm";

@@ -1,0 +1,75 @@
+@import "tailwindcss";
+
+@theme {
+  --color-carbon: #07090d;
+  --color-panel: #0a0e14;
+  --color-hair: #161c26;
+  --color-bone: #e6edf3;
+  --color-steel: #7d8b9f;
+  --color-cyan-x: #00f0ff;
+  --color-amber-x: #ffb020;
+  --color-crimson-x: #ff2a5f;
+  --color-lime-x: #39ff14;
+  --color-indigo-x: #8b5cf6;
+  --font-display: "Avenir Next", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono-x: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; border-radius: 0 !important; }
+html { scroll-behavior: smooth; }
+body {
+  background: #07090d; color: #e6edf3;
+  font-family: var(--font-display);
+  background-image:
+    linear-gradient(rgba(22,28,38,.55) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(22,28,38,.55) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+::selection { background: #00f0ff; color: #07090d; }
+.mono { font-family: var(--font-mono-x); font-variant-numeric: tabular-nums; }
+.micro { font-family: var(--font-mono-x); font-size: 10px; letter-spacing: .18em; text-transform: uppercase; color: #7d8b9f; }
+.panel { background: rgba(10,14,20,.88); border: 1px solid #161c26; position: relative; }
+.panel::before, .panel::after {
+  content: ""; position: absolute; width: 10px; height: 10px; pointer-events: none;
+}
+.panel::before { top: -1px; left: -1px; border-top: 1px solid #00f0ff; border-left: 1px solid #00f0ff; }
+.panel::after { bottom: -1px; right: -1px; border-bottom: 1px solid #00f0ff; border-right: 1px solid #00f0ff; }
+.scanlines { position: relative; }
+.scanlines::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: repeating-linear-gradient(0deg, rgba(230,237,243,.025) 0 1px, transparent 1px 3px);
+}
+input, select, textarea {
+  background: #07090d; border: 1px solid #161c26; color: #e6edf3;
+  padding: .55rem .7rem; font-size: 14px; width: 100%; outline: none;
+}
+input:focus, select:focus, textarea:focus { border-color: #00f0ff; }
+input:disabled, select:disabled, textarea:disabled, button:disabled { opacity: .45; cursor: not-allowed; }
+label { display: block; }
+.btn {
+  display: inline-flex; align-items: center; gap: .5rem; justify-content: center;
+  border: 1px solid #00f0ff; color: #07090d; background: #00f0ff;
+  font-family: var(--font-mono-x); font-size: 11px; letter-spacing: .14em; text-transform: uppercase;
+  padding: .6rem 1.1rem; cursor: pointer; transition: transform .15s ease, background .15s ease, color .15s ease;
+}
+.btn:hover:not(:disabled) { background: #e6edf3; border-color: #e6edf3; }
+.btn-ghost { background: transparent; color: #e6edf3; border-color: #2a3446; }
+.btn-ghost:hover:not(:disabled) { border-color: #00f0ff; color: #00f0ff; background: transparent; }
+.btn-danger { background: transparent; color: #ff2a5f; border-color: #ff2a5f; }
+.btn-danger:hover:not(:disabled) { background: #ff2a5f; color: #07090d; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { font-family: var(--font-mono-x); font-size: 10px; letter-spacing: .16em; text-transform: uppercase; color: #7d8b9f; text-align: left; padding: .55rem .7rem; border-bottom: 1px solid #161c26; white-space: nowrap; }
+td { padding: .55rem .7rem; border-bottom: 1px solid rgba(22,28,38,.6); vertical-align: top; }
+tr:hover td { background: rgba(0,240,255,.03); }
+.skel { background: linear-gradient(90deg, #0d1219 25%, #161c26 50%, #0d1219 75%); background-size: 200% 100%; animation: skel 1.4s linear infinite; height: 14px; }
+@keyframes skel { to { background-position: -200% 0; } }
+@keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: .15; } }
+.blink { animation: blink 1.6s steps(1) infinite; }
+input[type="range"] { padding: 0; accent-color: #00f0ff; }
+input[type="checkbox"] { width: auto; accent-color: #00f0ff; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: #161c26; }
+::-webkit-scrollbar-track { background: #07090d; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}

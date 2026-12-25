@@ -1,0 +1,62 @@
+# AegisTrace - Render Blueprint (free tier only)
+# Two free Docker web services: FastAPI api + Next.js web (Singapore).
+# Database is EXTERNAL Neon Postgres via DATABASE_URL (direct, non-pooled).
+# Redis runs in-process via REDIS_URL=memory:// (single free instance).
+# Every secret is sync: false - enter values in the Render dashboard,
+# never in git. Full runbook: docs/DEPLOY_RENDER.md
+services:
+  - type: web
+    name: aegistrace-ashith-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./apps/api/Dockerfile
+    dockerContext: ./apps/api
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        sync: false # Neon direct (non-pooled) URL, ?sslmode=require
+      - key: REDIS_URL
+        value: memory://
+      - key: JWT_SECRET
+        generateValue: true
+      - key: BUNDLE_SIGNING_PRIVATE_KEY
+        sync: false # base64 raw 32-byte Ed25519 seed; blank = ephemeral per-process key
+      - key: CORS_ORIGINS
+        value: https://aegistrace-ashith-web.onrender.com
+      - key: APP_URL
+        value: https://aegistrace-ashith-web.onrender.com
+      - key: ENVIRONMENT
+        value: production
+      - key: SELLER_STATE_CODE
+        value: KA
+      - key: RAZORPAY_KEY_ID
+        sync: false # rzp_test_... first; live keys after KYC
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: STRIPE_SECRET_KEY
+        sync: false # optional secondary provider; blank disables Stripe (503)
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: SEED_DEMO
+        value: "true" # sandbox org + demo login; set false before public sharing
+
+  - type: web
+    name: aegistrace-ashith-web
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./apps/web/Dockerfile
+    dockerContext: ./apps/web
+    healthCheckPath: /login
+    autoDeploy: true
+    envVars:
+      # Build-time public config (Dockerfile ARG): changing this value
+      # requires a rebuild/redeploy of the web service.
+      - key: NEXT_PUBLIC_API_URL
+        value: https://aegistrace-ashith-api.onrender.com
+      - key: NEXT_PUBLIC_RAZORPAY_KEY_ID
+        sync: false
