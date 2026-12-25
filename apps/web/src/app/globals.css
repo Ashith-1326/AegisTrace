@@ -96,19 +96,3 @@ details.calm > summary::-webkit-details-marker { display:none; }
 details.calm > summary::before { content:"▸"; color:#93a5bb; }
 details.calm[open] > summary::before { content:"▾"; }
 @media (min-width: 640px) { input, select, textarea { font-size: 14px; } }
-
-/* Ashith Shetty signature watermark: hand-drawn strokes, draw-on-load. */
-.sig-svg { filter: drop-shadow(0 0 6px rgba(0,240,255,.35)) drop-shadow(0 0 14px rgba(255,42,95,.22)); }
-.sig-stroke { stroke-dasharray: 1; stroke-dashoffset: 1; animation: sig-draw .7s ease forwards; }
-@keyframes sig-draw { to { stroke-dashoffset: 0; } }
-.sig-watermark {
-  position: fixed; right: 16px; bottom: 92px; z-index: 40;
-  pointer-events: none; opacity: .55; user-select: none;
-}
-@media (max-width: 640px) {
-  .sig-watermark { right: 10px; bottom: 88px; }
-  .sig-watermark .sig-svg { width: 104px; height: auto; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .sig-stroke { animation: none !important; stroke-dashoffset: 0; }
-}
